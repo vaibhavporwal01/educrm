@@ -293,8 +293,14 @@ async function main() {
     const offset = j < 6 ? -(1 + rnd() * 20) * HOUR : j < 30 ? rnd() * 30 * HOUR : (1 + rnd() * 6) * DAY;
     const what = pick(["Call to discuss scholarship", "Share placement report", "Collect Class 12 marksheet", "Confirm campus visit", "Explain instalment plan", "Call after the exam"]);
     const channel = what.startsWith("Call") ? "call" : pick(["whatsapp", "email", "call"]);
-    follows.push({ id: uid(`fu-${j}`), student_id: s.id, owner_id: s.owner_id, due_at: new Date(now + offset), what, channel, done_at: null });
-    s.next_step = what; s.next_step_at = new Date(now + offset);
+    // Follow-ups land inside office hours: 10:00 to 18:00 IST, Monday to Saturday.
+    let due = new Date(now + offset);
+    const t = istHourOf(due);
+    const daysAgo = -Math.round((due.getTime() + IST - (now + IST)) / DAY);
+    if (t.h < 10 || t.h >= 18) due = istAt(t.h < 10 ? daysAgo : daysAgo - 1, 10 + Math.floor(rnd() * 8), [0, 15, 30, 45][Math.floor(rnd() * 4)]);
+    if (istHourOf(due).dow === 0) due = new Date(due.getTime() + DAY);
+    follows.push({ id: uid(`fu-${j}`), student_id: s.id, owner_id: s.owner_id, due_at: due, what, channel, done_at: null });
+    s.next_step = what; s.next_step_at = due;
   }
 
   // ---------- demo personas: Priya's desk from the reference ----------

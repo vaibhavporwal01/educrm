@@ -51,7 +51,7 @@
   .select { height: 32px; border: 1px solid var(--color-control); border-radius: 4px; background: #fff; padding: 0 6px; }
 
   /* office strip */
-  .office { background: var(--color-green); color: #fff; height: 32px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; font-size: 13px; }
+  .office { background: var(--color-green); color: #fff; min-height: 32px; padding-top: 4px !important; padding-bottom: 4px !important; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; font-size: 13px; }
   .office.shut { background: var(--color-red); }
   .office .act { margin-left: auto; color: #fff; text-decoration: underline; text-underline-offset: 3px; background: none; border: 0; }
   .office .note { opacity: .9; }
@@ -70,6 +70,8 @@
   .head { height: 56px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px; border-bottom: 1px solid var(--color-line); }
   .head h1, .head h2 { font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .page { overflow: auto; }
+  .page > .head, .page > .views, .page > .bar, .page > .foot { flex: none; }
+  .page > .twrap { flex: 1; min-height: 0; overflow: auto; }
 
   /* desk */
   .desk { display: grid; grid-template-columns: 304px minmax(0, 1fr) 288px; min-height: 0; flex: 1; }

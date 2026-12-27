@@ -50,7 +50,7 @@ async function call(a: Agent | null, path: string, opts: { method?: string; body
   if (a && opts.sign !== false) Object.assign(headers, await sigHeaders(a.key, a.deviceId, method, path, body));
   Object.assign(headers, opts.headers ?? {});
   const { mod, params } = await route(path);
-  const handler = mod[method] as (r: NextRequest, c: { params: Promise<unknown> }) => Promise<Response>;
+  const handler = (mod as Record<string, unknown>)[method] as (r: NextRequest, c: { params: Promise<unknown> }) => Promise<Response>;
   const res = await handler(req(path, { method, headers, body: body || undefined, ip: opts.ip }), { params: Promise.resolve(params) });
   const text = await res.text();
   return { status: res.status, text, json: JSON.parse(text) as Record<string, any>, headers: res.headers };

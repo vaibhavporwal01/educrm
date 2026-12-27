@@ -17,7 +17,7 @@ export function proxy(req: NextRequest) {
     "object-src 'none'",
   ].join("; ");
   const reqHeaders = new Headers(req.headers);
-  reqHeaders.set("x-nonce", nonce);
+  // Next reads the nonce from this header. Never touch x-nonce: signed office requests use it.
   reqHeaders.set("Content-Security-Policy", csp);
   const res = NextResponse.next({ request: { headers: reqHeaders } });
   res.headers.set("Content-Security-Policy", csp);
