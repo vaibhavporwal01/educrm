@@ -13,6 +13,26 @@ const REASONS: Record<string, string> = {
   device_pending: "This browser is waiting for a manager to approve it.",
 };
 
+const ROLES = [
+  { label: "Counsellor", email: "priya@example.com" },
+  { label: "Team lead", email: "arjun@example.com" },
+  { label: "Manager", email: "sunil@example.com" },
+];
+
+/** A hidden text field with a Show / Hide button inside it. */
+function Secret({ id, name, value, onChange, autoComplete }: { id: string; name: string; value: string; onChange: (v: string) => void; autoComplete: string }) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="relative">
+      <input id={id} className="input" style={{ paddingRight: 60 }} type={show ? "text" : "password"} autoComplete={autoComplete} spellCheck={false}
+        value={value} onChange={(e) => onChange(e.target.value)} required />
+      <button type="button" className="absolute right-1 top-1/2 -translate-y-1/2 px-2 text-sm font-medium rounded"
+        style={{ color: "var(--color-green)", height: 26 }} aria-pressed={show} aria-controls={id}
+        onClick={() => setShow((v) => !v)}>{show ? "Hide" : "Show"}<span className="sr-only"> {name}</span></button>
+    </div>
+  );
+}
+
 export function LoginFlow() {
   const router = useRouter();
   const [step, setStep] = useState<Step>("checking");
@@ -120,12 +140,31 @@ export function LoginFlow() {
           <h1 className="text-[22px] mb-1">Sign in</h1>
           <p className="soft mb-6">Use your work email and password.</p>
           <div className="field"><label htmlFor="email">Work email</label><input id="email" className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
-          <div className="field"><label htmlFor="pw">Password</label><input id="pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></div>
+          <div className="field">
+            <label htmlFor="pw">Password</label>
+            <Secret id="pw" name="password" value={password} onChange={setPassword} autoComplete="current-password" />
+          </div>
           {error && <p className="late mb-3" role="alert">{error}</p>}
           <button className="btn btn-p w-full justify-center" style={{ height: 36 }} disabled={busy || !email || !password}>{busy ? "Checking" : "Sign in"}</button>
           <div className="mt-3"><WakingNote show={slow} /></div>
           <p className="soft text-sm mt-4">{reviewerMode ? "Five wrong tries lock this account on this network for 10 minutes." : "Five wrong tries lock the account for 10 minutes."}</p>
           {reviewerMode && <p className="soft text-sm mt-2">This demo runs on free hosting, so the first load can take a few seconds.</p>}
+          {reviewerMode && (
+            <div className="mt-6 pt-5" style={{ borderTop: "1px solid var(--color-line)" }}>
+              <p className="font-medium mb-1.5" id="try-role">Try a role</p>
+              {/* Fills the email only. The password is in the submission form, never on the page. */}
+              <div className="flex flex-wrap gap-x-5 gap-y-1" role="group" aria-labelledby="try-role">
+                {ROLES.map((r) => (
+                  <button key={r.email} type="button" className="underline underline-offset-2" style={{ color: "var(--color-green)" }}
+                    onClick={() => { setEmail(r.email); setError(null); document.getElementById("pw")?.focus(); }}>{r.label}</button>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-x-5 gap-y-1 mt-3 text-sm">
+                <a className="underline underline-offset-2" href="/phone">Open the student phone</a>
+                <a className="underline underline-offset-2" href="/enquire">Open the enquiry page</a>
+              </div>
+            </div>
+          )}
         </form>
       )}
       {step === "register" && (
@@ -135,7 +174,7 @@ export function LoginFlow() {
           {reviewerMode && (
             <div className="field">
               <label htmlFor="code">Office code</label>
-              <input id="code" className="input" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" required />
+              <Secret id="code" name="office code" value={code} onChange={setCode} autoComplete="off" />
               <p className="soft text-sm mt-1">Your team lead has it. Reviewers: use the code from the submission form.</p>
             </div>
           )}

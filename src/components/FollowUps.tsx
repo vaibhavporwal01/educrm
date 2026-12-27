@@ -6,7 +6,7 @@ import { officeFetch } from "@/lib/client/device";
 import { useOffice } from "./OfficeShell";
 import { DataTable, type Column } from "./DataTable";
 import { StageMark } from "./icons";
-import { dayLabel, fmtTime24 } from "@/lib/time";
+import { dayLabel, fmtTime12 } from "@/lib/time";
 
 type Row = { id: string; dueAt: string; doneAt: string | null; what: string; channel: string; studentId: string; student: string; stage: string; counsellor: string | null };
 const TABS = [{ id: "today", label: "Today" }, { id: "overdue", label: "Overdue" }, { id: "week", label: "This week" }, { id: "done", label: "Done" }] as const;
@@ -14,7 +14,7 @@ const HOW: Record<string, string> = { call: "Call", whatsapp: "WhatsApp", sms: "
 
 function when(iso: string, now: number) {
   const d = new Date(iso);
-  const label = dayLabel(d) === "Today" ? fmtTime24(d) : `${dayLabel(d)} ${fmtTime24(d)}`;
+  const label = `${dayLabel(d)}, ${fmtTime12(d)}`;
   return <span className={"num " + (d.getTime() < now ? "late" : d.getTime() < now + 2 * 3600000 ? "due" : "")}>{label}</span>;
 }
 
@@ -52,7 +52,7 @@ export function FollowUps() {
   }
 
   const columns: Column<Row>[] = [
-    { key: "due", label: "Due", render: (r) => r.doneAt ? <span className="num soft">{dayLabel(new Date(r.dueAt))} {fmtTime24(new Date(r.dueAt))}</span> : when(r.dueAt, now) },
+    { key: "due", label: "Due", render: (r) => r.doneAt ? <span className="num soft">{dayLabel(new Date(r.dueAt))}, {fmtTime12(new Date(r.dueAt))}</span> : when(r.dueAt, now) },
     { key: "student", label: "Student", name: true, render: (r) => <Link href={`/desk?student=${r.studentId}`}>{r.student}</Link>, title: (r) => r.student },
     { key: "what", label: "What to do", render: (r) => r.what, title: (r) => r.what },
     { key: "how", label: "How", render: (r) => HOW[r.channel] ?? r.channel },
