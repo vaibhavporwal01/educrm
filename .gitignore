@@ -7,12 +7,7 @@ node_modules/
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
-Claude outputs/
 .env.test.local
 /public/sw.js
 coverage/
-NOTES.md
-PROMPTS.md
-CLAUDE.md
 .env.development.local
-SPEC.md

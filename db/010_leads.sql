@@ -1,4 +1,4 @@
--- Fast track B: who owned a student before, and why it changed. Reassigning keeps the old owner here.
+-- Who owned a student before, and why it changed. Reassigning keeps the old owner here.
 create table if not exists assignment_history (
   id bigserial primary key,
   student_id uuid not null references students(id) on delete cascade,

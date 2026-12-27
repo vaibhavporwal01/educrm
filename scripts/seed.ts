@@ -67,7 +67,7 @@ const STAFF: Staff[] = [
 const staffId = (k: string) => uid("user-" + k);
 const counsellors = STAFF.filter((s) => s.role === "counsellor");
 
-// ---------- the sample-data patterns, ported from design/sample-data.py ----------
+// ---------- sample-data patterns: courses, cities, names, message templates ----------
 const SRC = { "Enquiry form": 28, WhatsApp: 24, "Walk-in": 15, Call: 14, Email: 9, "Web chat": 8, SMS: 2 };
 const LIFT: Record<string, number> = { "Walk-in": 0.55, WhatsApp: 0.2, Call: 0.1, "Enquiry form": 0, "Web chat": -0.1, Email: -0.2, SMS: -0.4 };
 const CRS = { "MBA Finance": 24, "B.Tech CSE": 20, BBA: 15, "MBA Marketing": 12, BCA: 11, MCA: 8, "MBA HR": 6, "B.Tech ECE": 4 };
