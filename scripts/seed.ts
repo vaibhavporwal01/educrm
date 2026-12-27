@@ -102,7 +102,7 @@ function build(n = 480): Gen[] {
       t += base !== 1.45 ? expo(g) : m / 1440;
       if (rnd() < sig(base + z) && t <= age) { reach++; w.push(t); } else break;
     }
-    const lost = reach < 5 && rnd() < Math.min(0.9, age / 45);
+    const lost = reach < 5 && rnd() < Math.min(0.92, age / 26);
     out.push({ at, src: s, course: weighted(CRS), first: m, reach, lost, reason: lost ? weighted(REAS) : null, days: w });
   }
   return out;
@@ -189,6 +189,8 @@ async function main() {
   const follows: Record<string, unknown>[] = [];
   const docs: Record<string, unknown>[] = [];
   const openCount: Record<string, number> = Object.fromEntries(counsellors.map((c) => [c.key, 0]));
+  // Students still open when each new one arrived, for the assignment reason.
+  const stillOpen: Record<string, number> = Object.fromEntries(counsellors.map((c) => [c.key, 0]));
   const usedPhones = new Set<string>();
   const phoneFor = (fixed?: string) => {
     if (fixed) { usedPhones.add(fixed); return fixed; }
@@ -224,7 +226,7 @@ async function main() {
     const under18 = g.course.startsWith("B") && rnd() < 0.15;
     const st: StudentRow = {
       id, name, course: g.course, language, city: pick(CITY), source: g.src, interest, stage, team_id: teamId, owner_id: ownerId,
-      assigned_reason: `Speaks ${language}, ${openCount[owner.key]} open students`, consent_status: "given", consent_at: g.at,
+      assigned_reason: `Speaks ${language}, ${stillOpen[owner.key]} open students`, consent_status: "given", consent_at: g.at,
       consent_channels: ["whatsapp", "sms", "email", "call"], notice_version: "2026-12", under_18: under18,
       guardian_name: under18 ? `${pick(["Rakesh", "Sunita", "Mahesh", "Anita", "Suresh", "Kiran"])} ${last}` : null,
       guardian_relation: under18 ? pick(["Father", "Mother"]) : null, preferred_channel: pick(["whatsapp", "whatsapp", "call", "email", "sms"]),
@@ -232,6 +234,7 @@ async function main() {
       waiting_since: null, created_at: g.at, is_demo_persona: false,
     };
     students.push(st);
+    if (stage !== "lost" && stage !== "enrolled") stillOpen[owner.key]++;
 
     const phone = phoneFor();
     contacts.push({ student_id: id, label: "Mobile", ...prepareContact("phone", phone) });

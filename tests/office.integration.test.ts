@@ -230,4 +230,21 @@ describe.skipIf(!hasDb)("office gate against the database", () => {
       expect(all).not.toContain(v.replace(/^\+91/, ""));
     }
   });
+  it("locks the session after more than 30 different students in 10 minutes", async () => {
+    const kavita = await login("kavita@example.com");
+    const [{ prior }] = await sql<{ prior: number }[]>`select count(distinct student_id)::int as prior from access_log a join users u on u.id = a.actor_id
+      where u.email = 'kavita@example.com' and action = 'open_record' and outcome = 'allowed' and at > now() - interval '10 minutes'`;
+    const team = await sql<{ id: string }[]>`select s.id from students s join users u on u.team_id = s.team_id where u.email = 'kavita@example.com'
+      and s.id not in (select student_id from access_log where actor_id = u.id and action = 'open_record' and at > now() - interval '10 minutes' and student_id is not null)
+      order by s.id limit 40`;
+    const allowed = Math.max(0, 30 - prior);
+    for (let i = 0; i < allowed; i++) expect((await call(kavita, `/api/office/students/${team[i].id}`)).status, `open ${i + 1}`).toBe(200);
+    const over = await call(kavita, `/api/office/students/${team[allowed].id}`);
+    expect(over.status).toBe(423);
+    expect(over.json.error).toBe("session_locked");
+    // The session stays locked for everything, not just records.
+    expect((await call(kavita, "/api/office/queue")).status).toBe(423);
+    const alerts = await sql`select 1 from alerts a join users u on u.id = a.user_id where u.email = 'kavita@example.com' and a.kind = 'bulk_open' and a.created_at > now() - interval '1 minute'`;
+    expect(alerts.length).toBeGreaterThan(0);
+  });
 });
