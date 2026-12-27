@@ -85,7 +85,7 @@ export type LockDetail = { code: string; entry?: number; notified?: string | nul
 
 export const UNREACHABLE_EVENT = "educrm:unreachable";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const WAITS = [2000, 4000];
+const WAITS = [1000, 2000];
 
 /**
  * Signed call to an /api/office route. Raises the lock event when the server says the office is shut.

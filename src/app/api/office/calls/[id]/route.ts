@@ -24,6 +24,8 @@ export const POST = withOffice<{ id: string }>(async (ctx, { id }) => {
     return { body: { call: publicCall(u) }, log: null };
   }
   if (c.outcome) return { status: 409, body: { error: "already_saved", message: "The outcome for this call is already saved." }, log: null };
+  // Enforced here, not just in the form: an unanswered call can't be saved as Connected.
+  if (p.data.outcome === "Connected" && !c.answered_at) return { status: 422, body: { error: "not_answered", message: "This call wasn't answered, so it can't be saved as Connected." }, log: null };
   if (p.data.outcome === "Call later" && !p.data.callLaterAt) return { status: 422, body: { error: "need_time", message: "Pick a time to call back." }, log: null };
   const r = await saveOutcome(ctx.sql, { call: c, userId: ctx.user.id, outcome: p.data.outcome, note: p.data.note, callLaterAt: p.data.callLaterAt ? new Date(p.data.callLaterAt) : null });
   return { body: { ok: true, ...r }, log: { action: `${c.kind}_outcome`, studentId: c.student_id, detail: { outcome: r.outcome, duration_sec: r.duration } } };

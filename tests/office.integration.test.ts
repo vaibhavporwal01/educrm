@@ -31,6 +31,8 @@ async function sigHeaders(key: CryptoKey, deviceId: string, method: string, path
 
 async function route(path: string) {
   // Map a URL path to its route module and params.
+  const cm = path.match(/^\/api\/office\/calls\/([^/?]+)/);
+  if (cm) return { mod: await import("@/app/api/office/calls/[id]/route"), params: { id: cm[1] } };
   const m = path.match(/^\/api\/office\/students\/([^/?]+)/);
   if (m) return { mod: await import("@/app/api/office/students/[id]/route"), params: { id: m[1] } };
   const name = path.split("?")[0].replace("/api/office/", "");
@@ -246,5 +248,20 @@ describe.skipIf(!hasDb)("office gate against the database", () => {
     expect((await call(kavita, "/api/office/queue")).status).toBe(423);
     const alerts = await sql`select 1 from alerts a join users u on u.id = a.user_id where u.email = 'kavita@example.com' and a.kind = 'bulk_open' and a.created_at > now() - interval '1 minute'`;
     expect(alerts.length).toBeGreaterThan(0);
+  });
+  it("refuses Connected for a call that was never answered, on the server", async () => {
+    const { startCall } = await import("@/lib/calls");
+    const [u] = await sql<{ id: string }[]>`select id from users where email = 'priya@example.com'`;
+    const started = await startCall(sql, { studentId: aaravId, userId: u.id, kind: "call", reviewerMode: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const path = `/api/office/calls/${started.call.id}`;
+    expect((await call(priya, path, { method: "POST", body: { action: "end" } })).status).toBe(200);
+    const bad = await call(priya, path, { method: "POST", body: { action: "outcome", outcome: "Connected", note: "Spoke to him" } });
+    expect(bad.status).toBe(422);
+    expect(bad.json.error).toBe("not_answered");
+    const ok = await call(priya, path, { method: "POST", body: { action: "outcome", outcome: "No answer", note: "Rang out" } });
+    expect(ok.status).toBe(200);
+    expect(ok.json.outcome).toBe("No answer");
   });
 });

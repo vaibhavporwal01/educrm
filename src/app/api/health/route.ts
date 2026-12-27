@@ -7,7 +7,7 @@ export const runtime = "nodejs";
 export async function GET() {
   const headers = { "Cache-Control": "no-store" };
   try {
-    await Promise.race([db()`select 1`, new Promise((_, rej) => setTimeout(() => rej(new Error("connect timeout")), 4000))]);
+    await Promise.race([db()`select 1`, new Promise((_, rej) => setTimeout(() => rej(new Error("connect timeout")), 3000))]);
     return NextResponse.json({ status: "ok" }, { headers });
   } catch {
     return NextResponse.json({ status: "waking" }, { status: 503, headers });

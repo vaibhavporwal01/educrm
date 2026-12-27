@@ -1,11 +1,12 @@
 // The gateway pipeline against the local database: signatures, idempotency, matching, consent.
-import { beforeAll, afterAll, describe, expect, it } from "vitest";
+import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import crypto from "node:crypto";
 import postgres from "postgres";
 import { handleGateway } from "@/lib/gateway/handle";
 import { signProviderPayload, type Channel } from "@/lib/gateway/adapters";
 import { ingest } from "@/lib/gateway/ingest";
-import { sendMessage } from "@/lib/gateway/send";
+import { sendMessage, nextNineAm, inQuietHours } from "@/lib/gateway/send";
+import { startCall } from "@/lib/calls";
 import { lookupHash } from "@/lib/contacts";
 
 const hasDb = !!process.env.DATABASE_URL && !!process.env.GATEWAY_APP_SECRET;
@@ -112,5 +113,31 @@ describe.skipIf(!hasDb)("gateway", () => {
     const res = await sendMessage(sql, { studentId: r.studentId, userId: u.id, channel: "webchat", text: "WhatsApp me on 98111 22334", reviewerMode: true });
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.refusal.code).toBe("contact_in_message");
+  });
+  it("in quiet hours, reviewer mode only adds a note; otherwise messages are held and calls refused", async () => {
+    const phone = demoPhone();
+    const r = await ingest(sql, { channel: "form", providerMsgId: "form-" + crypto.randomUUID(), from: { phone, name: "Night Test" }, text: "Hello", profile: { course: "BCA", consent: true } });
+    // No message from the student in the last 15 minutes, so the quiet-hours rule applies.
+    await sql`update interactions set created_at = now() - interval '3 hours' where student_id = ${r.studentId}`;
+    const [u] = await sql<{ id: string }[]>`select id from users where email = 'priya@example.com'`;
+    // 2:00 AM IST, at least 17 hours from now, whatever time the test runs.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(nextNineAm().getTime() + 17 * 3600000));
+    try {
+      expect(inQuietHours()).toBe(true);
+      const rev = await sendMessage(sql, { studentId: r.studentId, userId: u.id, channel: "webchat", text: "Reply at night", reviewerMode: true });
+      expect(rev.ok).toBe(true);
+      if (rev.ok) { expect(rev.heldUntil).toBeNull(); expect(rev.note).toMatch(/reviewer mode/); }
+      const held = await sendMessage(sql, { studentId: r.studentId, userId: u.id, channel: "webchat", text: "Reply at night", reviewerMode: false });
+      expect(held.ok).toBe(true);
+      if (held.ok) expect(held.heldUntil).not.toBeNull();
+      const callRev = await startCall(sql, { studentId: r.studentId, userId: u.id, kind: "call", reviewerMode: true });
+      expect(callRev.ok).toBe(true);
+      if (callRev.ok) expect(callRev.note).toMatch(/reviewer mode/);
+      await sql`update calls set state = 'ended', outcome = 'No answer' where student_id = ${r.studentId}`;
+      const callNo = await startCall(sql, { studentId: r.studentId, userId: u.id, kind: "call", reviewerMode: false });
+      expect(callNo.ok).toBe(false);
+      if (!callNo.ok) expect(callNo.code).toBe("quiet_hours");
+    } finally { vi.useRealTimers(); }
   });
 });

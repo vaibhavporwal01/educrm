@@ -54,7 +54,8 @@ export async function saveOutcome(sql: postgres.Sql, o: { call: CallRow; userId:
   const c = o.call;
   const end = c.ended_at ?? new Date();
   const duration = c.answered_at ? Math.max(0, Math.round((end.getTime() - c.answered_at.getTime()) / 1000)) : 0;
-  const outcome: Outcome = !c.answered_at && o.outcome === "Connected" ? "No answer" : o.outcome;
+  if (o.outcome === "Connected" && !c.answered_at) throw new Error("An unanswered call can't be saved as Connected.");
+  const outcome: Outcome = o.outcome;
   return sql.begin(async (tx) => {
     if (c.state !== "ended") await tx`update calls set state = 'ended', ended_at = now(), ended_by = 'staff' where id = ${c.id}`;
     const [ix] = await tx<{ id: string }[]>`
