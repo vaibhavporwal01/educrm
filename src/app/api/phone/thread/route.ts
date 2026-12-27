@@ -19,7 +19,7 @@ export const GET = withDb(async (req: NextRequest) => {
   const rows = await sql<{ id: string; channel: string; direction: string; body_redacted: string; meta: Record<string, unknown>; created_at: Date; author: string | null }[]>`
     select i.id, i.channel, i.direction, i.body_redacted, i.meta, i.created_at, u.name as author from interactions i left join users u on u.id = i.author_user_id
     where i.student_id = ${who.studentId} and i.channel in ('whatsapp', 'sms', 'email', 'call', 'video')
-      and (i.meta->>'held_until' is null or (i.meta->>'held_until')::timestamptz <= now())
+      and (i.meta->>'held_until' is null or (i.meta->>'held_until')::timestamptz <= now()) and not (i.meta ? 'cancelled')
     order by i.created_at desc limit 80`;
   const [c0] = await sql<CallRow[]>`select * from calls where student_id = ${who.studentId} and state <> 'ended' order by created_at desc limit 1`;
   const c = c0 ? await settle(sql, c0) : null;

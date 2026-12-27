@@ -88,6 +88,15 @@ export function PhoneSim() {
     load();
   }
 
+  // The access receipt. In real use the link comes by SMS; here it opens in a new tab.
+  async function openReceipt() {
+    setErr(null);
+    const tab = window.open("about:blank", "_blank");
+    const r = await wakeFetch("/api/phone/receipt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ident()) });
+    if (r.ok && r.data.url) { if (tab) tab.location.href = r.data.url; else window.location.href = r.data.url; }
+    else { tab?.close(); setErr(r.data.message ?? "Couldn't open the receipt. Try again."); }
+  }
+
   // Ringing the office: nobody picks up in the demo, so after a few seconds it is saved as a missed call through the gateway.
   async function dialOffice() {
     if (who === "new" && !newS?.token) { setErr("Send a message first so Northfield knows this number."); return; }
@@ -125,7 +134,10 @@ export function PhoneSim() {
         </div>
 
         <div className="phone" aria-label="Simulated phone">
-          <div className="ph-head"><b className="font-semibold">Northfield Admissions</b><p className="soft text-sm">{APPS.find((a) => a.id === app)?.label}, simulated</p></div>
+          <div className="ph-head flex items-start gap-2">
+            <div className="flex-1 min-w-0"><b className="font-semibold">Northfield Admissions</b><p className="soft text-sm">{APPS.find((a) => a.id === app)?.label}, simulated</p></div>
+            <button className="btn" style={{ height: 28, fontSize: 13 }} onClick={openReceipt}>Who opened my details</button>
+          </div>
           {call && (
             <div className="ring" role="alertdialog" aria-label={call.state === "ringing" ? "Incoming call" : "On a call"}>
               {call.kind === "video" ? <Video style={{ width: 32, height: 32 }} aria-hidden /> : <Phone style={{ width: 32, height: 32 }} aria-hidden />}
@@ -187,6 +199,7 @@ export function PhoneSim() {
             <li>Send an SMS as the same student. It joins the same timeline.</li>
             <li>Reply from the desk. The reply shows up here.</li>
             <li>Press Call on the desk. This phone rings. Accept, talk, end, and the desk asks for the outcome.</li>
+            <li>Press Who opened my details. The student sees every staff member who opened the record, and can stop all contact.</li>
           </ol>
           <p className="soft text-sm mt-4">Every message is sent to <span className="num">/api/gateway</span> as a signed provider webhook, the same way WhatsApp or an SMS provider would send it. Nothing here writes to the database directly.</p>
         </div>

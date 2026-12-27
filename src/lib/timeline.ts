@@ -3,7 +3,7 @@ import type postgres from "postgres";
 import { firstName } from "./present";
 
 // Only known, safe meta fields leave the server.
-const META_KEYS = ["missed", "duration_sec", "outcome", "with", "where", "subject", "simulated", "template", "held_until", "note", "shared_number", "possible_duplicate", "to"];
+const META_KEYS = ["missed", "duration_sec", "outcome", "with", "where", "subject", "simulated", "template", "held_until", "note", "shared_number", "possible_duplicate", "to", "event", "cancelled"];
 
 export type TimelineRow = { id: string; channel: string; direction: string; body_redacted: string; meta: Record<string, unknown>; created_at: Date; author: string | null };
 
