@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Lock, Phone, Video, PanelRight, PhoneOff, PenLine } from "lucide-react";
 import { officeFetch } from "@/lib/client/device";
@@ -161,7 +161,7 @@ export function Desk() {
       </section>
 
       <aside className="pane det" aria-label="Details">
-        {rec && recState === "idle" && <Details rec={rec} />}
+        {rec && recState === "idle" && <Details rec={rec} patch={(fn) => setRec((cur) => (cur && cur.student.id === rec.student.id ? fn(cur) : cur))} refresh={afterAction} />}
       </aside>
     </div>
   );
@@ -454,11 +454,70 @@ function AssistPanel({ ai, templateOnly, onClose }: { ai: Assist; templateOnly: 
   );
 }
 
-function Details({ rec }: { rec: Record_ }) {
+const FU_HOW: Record<string, string> = { call: "Call", whatsapp: "WhatsApp", sms: "SMS", email: "Email", video: "Video", walkin: "Visit" };
+const DOC_STATUS: Record<string, string> = { pending: "Pending", received: "Received", checked: "Checked" };
+
+/** A datetime-local value for a Date, in the browser's time zone. */
+function localInput(d: Date) {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function Details({ rec, patch, refresh }: { rec: Record_; patch: (fn: (r: Record_) => Record_) => void; refresh: () => void }) {
   const s = rec.student;
   const n = s.stage === "lost" ? 0 : STAGES.indexOf(s.stage as (typeof STAGES)[number]) + 1;
   const phones = rec.contacts.filter((c) => c.kind === "phone");
   const emails = rec.contacts.filter((c) => c.kind === "email");
+  const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const [fu, setFu] = useState<{ open: boolean; what: string; at: string; how: string }>({ open: false, what: "", at: "", how: "call" });
+  useEffect(() => { setErr(null); setNote(""); setFu({ open: false, what: "", at: "", how: "call" }); }, [s.id]);
+
+  async function post(path: string, body: unknown) {
+    setErr(null);
+    const r = await officeFetch<{ id?: string }>(`/api/office/students/${s.id}/${path}`, { method: "POST", body });
+    if (!r.ok) setErr(r.data.message ?? "That didn't save. Try again.");
+    return r;
+  }
+  async function setInterest(v: string) {
+    const interest = v || null;
+    const r = await post("interest", { interest });
+    if (r.ok) patch((x) => ({ ...x, student: { ...x.student, interest } }));
+  }
+  async function setDoc(name: string, status: string) {
+    const r = await post("documents", { name, status });
+    if (r.ok) patch((x) => ({ ...x, documents: x.documents.map((d) => (d.name === name ? { ...d, status } : d)) }));
+  }
+  async function addNote(e: React.FormEvent) {
+    e.preventDefault();
+    if (!note.trim()) return;
+    const r = await post("note", { text: note.trim() });
+    if (r.ok) { setNote(""); refresh(); }
+  }
+  async function addFu(e: React.FormEvent) {
+    e.preventDefault();
+    if (!fu.what.trim() || !fu.at) return;
+    const due = new Date(fu.at);
+    const r = await post("follow-ups", { what: fu.what.trim(), dueAt: due.toISOString(), channel: fu.how });
+    if (r.ok && r.data.id) {
+      const item = { id: r.data.id, due_at: due.toISOString(), what: fu.what.trim(), channel: fu.how };
+      patch((x) => {
+        const followUps = [...x.followUps, item].sort((a, b) => a.due_at.localeCompare(b.due_at));
+        return { ...x, followUps, student: { ...x.student, nextStep: followUps[0].what, nextStepAt: followUps[0].due_at } };
+      });
+      setFu({ open: false, what: "", at: "", how: "call" });
+    }
+  }
+  async function doneFu(id: string) {
+    setErr(null);
+    const r = await officeFetch(`/api/office/follow-ups/${id}`, { method: "POST", body: { action: "done" } });
+    if (!r.ok) { setErr(r.data.message ?? "That didn't save."); return; }
+    patch((x) => {
+      const followUps = x.followUps.filter((f) => f.id !== id);
+      return { ...x, followUps, student: { ...x.student, nextStep: followUps[0]?.what ?? null, nextStepAt: followUps[0]?.due_at ?? null } };
+    });
+  }
+
   return (
     <>
       <div className="sec">
@@ -476,15 +535,46 @@ function Details({ rec }: { rec: Record_ }) {
         <p>{s.stage === "lost" ? `Lost: ${s.lostReason ?? "no reason"}` : `Stage ${n} of 5, ${STAGE_LABEL[s.stage].toLowerCase()}`}</p>
       </div>
       <div className="sec">
-        <h2>Next step</h2>
-        <p>{s.nextStep ?? "None set"}</p>
-        {s.nextStepAt && <p className="soft text-sm num">{dayLabel(new Date(s.nextStepAt))}, {fmtTime12(new Date(s.nextStepAt))}</p>}
+        <h2>Follow-ups</h2>
+        {rec.followUps.length === 0 && (s.nextStep ? <p>Next step: {s.nextStep}</p> : <p className="soft">None open</p>)}
+        {rec.followUps.map((f) => (
+          <label key={f.id} className="flex gap-2 items-start mb-1.5">
+            <input type="checkbox" className="mt-1" onChange={() => doneFu(f.id)} aria-label={`Mark done: ${f.what}`} />
+            <span className="min-w-0"><span className="block">{f.what}</span><span className="soft text-sm num">{dayLabel(new Date(f.due_at))}, {fmtTime12(new Date(f.due_at))}. {FU_HOW[f.channel] ?? f.channel}</span></span>
+          </label>
+        ))}
+        {!fu.open ? (
+          <button className="btn mt-1" style={{ height: 28 }} onClick={() => setFu({ ...fu, open: true, at: localInput(new Date(Date.now() + 2 * 3600000)) })}>Add follow-up</button>
+        ) : (
+          <form onSubmit={addFu} className="mt-1 space-y-1.5">
+            <input className="input" style={{ height: 32 }} aria-label="What to do" placeholder="What to do" value={fu.what} onChange={(e) => setFu({ ...fu, what: e.target.value })} maxLength={160} />
+            <div className="flex gap-1.5">
+              <input className="input" style={{ height: 32, flex: 1, minWidth: 0 }} type="datetime-local" aria-label="When" value={fu.at} onChange={(e) => setFu({ ...fu, at: e.target.value })} />
+              <select className="select" style={{ height: 32 }} aria-label="How" value={fu.how} onChange={(e) => setFu({ ...fu, how: e.target.value })}>
+                {Object.entries(FU_HOW).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+            </div>
+            <div className="flex gap-1.5"><button className="btn btn-p" style={{ height: 28 }} disabled={!fu.what.trim() || !fu.at}>Add</button><button type="button" className="btn" style={{ height: 28 }} onClick={() => setFu({ ...fu, open: false })}>Cancel</button></div>
+          </form>
+        )}
+      </div>
+      <div className="sec">
+        <h2>Internal note</h2>
+        <form onSubmit={addNote}>
+          <textarea className="input" style={{ height: 56, padding: "6px 8px" }} aria-label="Internal note" placeholder="Only staff see this" value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} />
+          <div className="flex items-center gap-2 mt-1"><button className="btn" style={{ height: 28 }} disabled={!note.trim()}>Add note</button><span className="soft text-sm">Not sent to the student.</span></div>
+        </form>
       </div>
       <div className="sec">
         <h2>About</h2>
         <dl>
           <Fragment2 dt="Source" dd={s.source} />
-          <Fragment2 dt="Interest" dd={s.interest ? s.interest[0].toUpperCase() + s.interest.slice(1) : "Not set"} />
+          <dt>Interest</dt>
+          <dd>
+            <select className="select" style={{ height: 26, padding: "0 4px" }} aria-label="Interest" value={s.interest ?? ""} onChange={(e) => setInterest(e.target.value)}>
+              <option value="">Not set</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option>
+            </select>
+          </dd>
           <Fragment2 dt="Speaks" dd={s.language} />
           {s.city && <Fragment2 dt="City" dd={s.city} />}
           {s.lastExam && <Fragment2 dt="Last exam" dd={s.lastExam} />}
@@ -494,12 +584,23 @@ function Details({ rec }: { rec: Record_ }) {
           {s.under18 && <Fragment2 dt="Under 18" dd={`Yes, ${s.guardianRelation ?? "parent"} agreed`} />}
         </dl>
       </div>
-      {rec.documents.length > 0 && (
-        <div className="sec">
-          <h2>Documents</h2>
-          <dl>{rec.documents.map((d) => <Fragment2 key={d.name} dt={d.status === "pending" ? "Pending" : d.status === "received" ? "Received" : "Checked"} dd={d.name} />)}</dl>
-        </div>
-      )}
+      <div className="sec">
+        <h2>Documents</h2>
+        <p className="soft text-sm mb-1.5">A checklist only. No files are uploaded here.</p>
+        <dl>
+          {rec.documents.map((d) => (
+            <Fragment key={d.name}>
+              <dt className="min-w-0">{d.name}</dt>
+              <dd>
+                <select className="select" style={{ height: 26, padding: "0 4px" }} aria-label={`${d.name} status`} value={d.status} onChange={(e) => setDoc(d.name, e.target.value)}>
+                  {Object.entries(DOC_STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+              </dd>
+            </Fragment>
+          ))}
+        </dl>
+      </div>
+      {err && <p className="late text-sm px-5 py-2" role="alert">{err}</p>}
       <div className="sec">
         <h2>Who opened this record</h2>
         <div className="log text-sm">{rec.openedBy.map((o, i) => <Fragment2b key={i} a={o.who} b={fmtWhen(new Date(o.at))} />)}</div>

@@ -1,5 +1,6 @@
 import { withOffice, Refusal } from "@/lib/gate";
 import { env } from "@/lib/env";
+import { documentsFor } from "@/lib/followups";
 import { studentScope, UUID_RE } from "@/lib/scope";
 import { replyDueAt } from "@/lib/time";
 import { firstName, ROLE_LABEL } from "@/lib/present";
@@ -61,7 +62,9 @@ export const GET = withOffice<{ id: string }>(async (ctx, { id }) => {
     where c1.student_id = ${id} and c1.kind = 'phone' and ${studentScope(sql, user, "s2")} limit 5`;
   const followUps = await sql<{ id: string; due_at: Date; what: string; channel: string; done_at: Date | null }[]>`
     select id, due_at, what, channel, done_at from follow_ups where student_id = ${id} and done_at is null order by due_at limit 10`;
-  const documents = await sql<{ name: string; status: string }[]>`select name, status from documents where student_id = ${id} order by name`;
+  const docRows = await sql<{ name: string; status: string }[]>`select name, status from documents where student_id = ${id}`;
+  // The full checklist for the course, with whatever has been ticked so far.
+  const documents = documentsFor(s.course).map((name) => ({ name, status: docRows.find((d) => d.name === name)?.status ?? "pending" }));
   const opened = await sql<{ name: string | null; role: string | null; at: Date }[]>`
     select u.name, a.actor_role as role, a.at from access_log a left join users u on u.id = a.actor_id
     where a.student_id = ${id} and a.action = 'open_record' and a.outcome = 'allowed' order by a.id desc limit 5`;
