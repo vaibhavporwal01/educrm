@@ -22,7 +22,7 @@ const NAV: NavItem[] = [
   { href: "/team", label: "Team", icon: UsersRound, roles: ["lead"], ready: true },
   { href: "/overview", label: "Overview", icon: LayoutDashboard, roles: ["manager"], ready: true },
   { href: "/analytics", label: "Analytics", icon: ChartNoAxesColumn, roles: ["lead", "manager"], ready: false },
-  { href: "/register", label: "Access register", icon: BookCheck, roles: ["counsellor", "lead", "manager"], ready: false },
+  { href: "/register", label: "Access register", icon: BookCheck, roles: ["counsellor", "lead", "manager"], ready: true },
   { href: "/break-in", label: "Break-in test", icon: ShieldAlert, roles: ["counsellor", "lead", "manager"], ready: true },
 ];
 

@@ -239,6 +239,45 @@ describe.skipIf(!hasDb)("leads screens against the database", () => {
     });
   });
 
+  describe("access register", () => {
+    it("a counsellor reads only their own entries; another counsellor's student shows as not on their list", async () => {
+      const [other] = await sql`select id, name from students where owner_id = ${ids.rahul} limit 1`;
+      const refused = await call(priya, "/api/office/pipeline/move", { method: "POST", body: { studentId: other.id, to: "applied" } });
+      expect(refused.status).toBe(404);
+      const r = await call(priya, "/api/office/register?result=denied");
+      expect(r.status).toBe(200);
+      expect(r.json.rows.length).toBeLessThanOrEqual(25);
+      expect(r.json.rows.every((x: { person: string }) => x.person === "Priya Nair")).toBe(true);
+      const row = r.json.rows.find((x: { id: number }) => x.id === refused.json.entry);
+      expect(row).toMatchObject({ outcome: "denied", student: "Not on your list", action: "change_stage" });
+      expect(r.text).not.toContain(other.name);
+      expect(r.text).not.toContain("127.0.0.1");
+      expect(r.text).not.toMatch(PHONE_RE);
+    });
+
+    it("a lead can't read the other team's entries, even by asking for that person", async () => {
+      const r = await call(arjun, `/api/office/register?person=${ids.kavya}`);
+      expect(r.status).toBe(200);
+      expect(r.json.total).toBe(0);
+      const own = await call(arjun, `/api/office/register?person=${ids.priya}`);
+      expect(own.json.total).toBeGreaterThan(0);
+    });
+
+    it("finds an entry by number and refuses unknown filters", async () => {
+      const [{ id }] = await sql`select max(id)::int id from access_log where actor_id = ${ids.sunil}`;
+      const r = await call(sunil, `/api/office/register?q=${id}`);
+      expect(r.json.rows.map((x: { id: number }) => x.id)).toEqual([id]);
+      expect((await call(sunil, "/api/office/register?action=drop_table")).status).toBe(400);
+    });
+
+    it("Check the register says the chain is intact", async () => {
+      const r = await call(priya, "/api/office/register/verify", { method: "POST" });
+      expect(r.status).toBe(200);
+      expect(r.json).toMatchObject({ ok: true, firstBadId: null });
+      expect(r.json.checked).toBeGreaterThan(10);
+    });
+  });
+
   afterAll(async () => {
     const extra = await sql`select id from students where name like 'Test %' and id = any(${touched})`;
     if (extra.length) await sql`delete from students where id = any(${extra.map((e) => e.id)})`;
