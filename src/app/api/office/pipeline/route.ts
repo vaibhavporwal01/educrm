@@ -30,7 +30,7 @@ export const GET = withOffice(async (ctx) => {
     limit ${CARD_MAX}`;
   const always = env.reviewerMode();
   const [lost] = await sql<{ n: number }[]>`
-    select count(*)::int n from students s join stage_history h on h.student_id = s.id and h.to_stage = 'lost'
+    select count(distinct s.id)::int n from students s join stage_history h on h.student_id = s.id and h.to_stage = 'lost'
     where ${studentScope(sql, user)} and s.stage = 'lost' and h.at > date_trunc('month', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata'`;
   return {
     body: {

@@ -33,7 +33,7 @@
 .hist .why { grid-column: 1 / -1; color: var(--color-soft); margin-bottom: 6px; }
 
 /* dialogs */
-.dlg { border: 1px solid var(--color-line); border-radius: 4px; padding: 0; width: min(440px, calc(100vw - 32px)); color: var(--color-ink); }
+.dlg { margin: auto; border: 1px solid var(--color-line); border-radius: 4px; padding: 0; width: min(440px, calc(100vw - 32px)); color: var(--color-ink); }
 .dlg::backdrop { background: rgba(22, 32, 28, .35); }
 .dlg form { padding: 20px 24px; }
 .dlg h2 { font-size: 16px; margin-bottom: 12px; }
