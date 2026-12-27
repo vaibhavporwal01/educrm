@@ -278,6 +278,55 @@ describe.skipIf(!hasDb)("leads screens against the database", () => {
     });
   });
 
+  describe("analytics", () => {
+    const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+    it("counsellors can't open it", async () => {
+      expect((await call(priya, "/api/office/analytics")).status).toBe(403);
+    });
+
+    it("one filter matches hand-counted seed rows", async () => {
+      const r = await call(sunil, "/api/office/analytics?period=all&source=Walk-in");
+      expect(r.status).toBe(200);
+      const [{ n }] = await sql`select count(*)::int n from students where source = 'Walk-in'`;
+      expect(r.json.total).toBe(n);
+      expect(r.json.funnel[0].count).toBe(n);
+      const [{ e }] = await sql`select count(*)::int e from students s where source = 'Walk-in' and (stage = 'enrolled' or exists (select 1 from stage_history h where h.student_id = s.id and h.to_stage = 'enrolled'))`;
+      expect(r.json.funnel[4].count).toBe(e < 5 ? null : e);
+      const [{ l }] = await sql`select count(*)::int l from students where source = 'Walk-in' and stage = 'lost'`;
+      expect(r.json.lostTotal).toBe(l < 5 ? null : l);
+    });
+
+    it("returns totals only: no student names, ids or contacts", async () => {
+      const r = await call(sunil, "/api/office/analytics?period=all&group=city");
+      expect(r.text).not.toMatch(UUID);
+      expect(r.text).not.toMatch(PHONE_RE);
+      const names = await sql`select name from students`;
+      for (const { name } of names) expect(r.text.includes(`"${name}"`), name).toBe(false);
+    });
+
+    it("hides groups under 5 and won't compare groups under 20", async () => {
+      const r = await call(sunil, "/api/office/analytics?period=all&group=city&course=BCA");
+      const facts = await sql`select coalesce(city, 'Not given') city, count(*)::int n from students where course = 'BCA' group by 1`;
+      const small = facts.filter((f) => f.n < 5).map((f) => f.city);
+      const labels = r.json.compare.map((c: { label: string | null }) => c.label);
+      for (const c of small) expect(labels).not.toContain(c);
+      for (const row of r.json.compare) {
+        if (row.n !== null && row.n < 20) expect(row.value).toBeNull();
+        if (row.hidden) expect(row.n).toBeNull();
+      }
+      expect(r.json.findings.length).toBeLessThanOrEqual(3);
+    });
+
+    it("a lead only ever gets their own team, whatever team they ask for", async () => {
+      const [{ other }] = await sql`select t.name as other from users u join teams t on t.id = u.team_id where u.id = ${ids.kavita}`;
+      const r = await call(arjun, `/api/office/analytics?period=all&team=${encodeURIComponent(other)}`);
+      const [{ n }] = await sql`select count(*)::int n from students where team_id = (select team_id from users where id = ${ids.arjun})`;
+      expect(r.json.total).toBe(n);
+      expect((await call(arjun, "/api/office/analytics?group=name")).status).toBe(400);
+    });
+  });
+
   afterAll(async () => {
     const extra = await sql`select id from students where name like 'Test %' and id = any(${touched})`;
     if (extra.length) await sql`delete from students where id = any(${extra.map((e) => e.id)})`;
