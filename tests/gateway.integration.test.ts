@@ -68,11 +68,11 @@ describe.skipIf(!hasDb)("gateway", () => {
   it("seals a number in an inbound message and stores it as a contact", async () => {
     const phone = demoPhone();
     const id = "wamid.SEAL" + crypto.randomUUID();
-    expect((await webhook("whatsapp", wa(phone, id, "call my father on 98765 43210 after 6"))).status).toBe(200);
+    expect((await webhook("whatsapp", wa(phone, id, "call my father on 00000 12345 after 6"))).status).toBe(200);
     const [row] = await sql<{ body_redacted: string; student_id: string }[]>`select body_redacted, student_id from interactions where provider_msg_id = ${id}`;
-    expect(row.body_redacted).not.toMatch(/98765|43210/);
+    expect(row.body_redacted).not.toMatch(/00000 ?12345|12345/);
     expect(row.body_redacted).toContain("[[sealed:phone]]");
-    const c = await sql`select 1 from contact_points where student_id = ${row.student_id} and value_hash = ${lookupHash("phone", "9876543210")}`;
+    const c = await sql`select 1 from contact_points where student_id = ${row.student_id} and value_hash = ${lookupHash("phone", "0000012345")}`;
     expect(c).toHaveLength(1);
   });
 

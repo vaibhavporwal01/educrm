@@ -99,8 +99,8 @@ describe.skipIf(!hasDb)("AI helper", () => {
   }
 
   it("redacts names, numbers and emails", () => {
-    const t = redactForAi("Kiran here, papa Mahesh Bedi ka number 98765 43210, mail kiran.b@gmail.com [[sealed:phone]]", { name: "Kiran Bedi", guardian_name: "Mahesh Bedi" });
-    expect(t).not.toMatch(/Kiran|Mahesh|Bedi|98765|gmail/);
+    const t = redactForAi("Kiran here, papa Mahesh Bedi ka number 00000 12345, mail kiran.b@gmail.com [[sealed:phone]]", { name: "Kiran Bedi", guardian_name: "Mahesh Bedi" });
+    expect(t).not.toMatch(/Kiran|Mahesh|Bedi|12345|gmail/);
     expect(t).toContain("[student]");
     expect(t).toContain("[parent]");
     expect(t).toContain("[number sealed]");

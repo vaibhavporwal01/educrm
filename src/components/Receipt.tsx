@@ -75,8 +75,8 @@ export function Receipt({ token }: { token: string }) {
                     <tbody>
                       {view.rows.map((r, i) => (
                         <tr key={i}>
-                          <td><b className="font-semibold">{r.who}</b>, {r.role}</td>
-                          <td>{r.why}</td>
+                          <td style={{ whiteSpace: "normal", overflowWrap: "anywhere", paddingTop: 8, paddingBottom: 8 }}><b className="font-semibold">{r.who}</b>, {r.role}</td>
+                          <td style={{ whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: 320, paddingTop: 8, paddingBottom: 8, lineHeight: 1.4 }}>{r.why}</td>
                           <td className="num">{dayLabel(new Date(r.lastAt))} {fmtTime24(new Date(r.lastAt))}</td>
                           <td className="r num">{r.times}</td>
                         </tr>

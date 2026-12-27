@@ -67,3 +67,37 @@ export async function resetPersona(sql: postgres.Sql, key: string): Promise<{ ok
   });
   return { ok: true, studentId: id };
 }
+
+/** How old the seeded desk may get before a reviewer sign-in moves it forward. */
+export const STALE_AFTER_MS = 2 * 3600000;
+
+/**
+ * Reviewer mode: move seeded waiting times, messages, follow-ups and history forward so the desk looks as it did
+ * right after seeding. Only rows the seed wrote (seeded = true) move. The access register is never touched, and a
+ * student's waiting time or last contact stays put once a reviewer has written to that student.
+ */
+export async function refreshSeededData(sql: postgres.Sql): Promise<{ shiftedMs: number }> {
+  return sql.begin(async (tx) => {
+    const [clock] = await tx<{ anchor: Date }[]>`select anchor from demo_clock where id = 1 for update`;
+    if (!clock) return { shiftedMs: 0 };
+    const ms = Date.now() - clock.anchor.getTime();
+    if (ms < STALE_AFTER_MS) return { shiftedMs: 0 };
+    const d = `${Math.floor(ms / 1000)} seconds`;
+    const touched = tx`exists (select 1 from interactions i where i.student_id = s.id and not i.seeded)`;
+    await tx`update students s set
+        waiting_since = case when ${touched} then waiting_since else waiting_since + ${d}::interval end,
+        last_contact_at = case when ${touched} then last_contact_at else last_contact_at + ${d}::interval end,
+        next_step_at = case when exists (select 1 from follow_ups f where f.student_id = s.id and not f.seeded) then next_step_at else next_step_at + ${d}::interval end,
+        created_at = created_at + ${d}::interval,
+        consent_at = consent_at + ${d}::interval
+      where s.seeded`;
+    await tx`update interactions set created_at = created_at + ${d}::interval where seeded`;
+    await tx`update follow_ups set due_at = due_at + ${d}::interval, done_at = done_at + ${d}::interval where seeded`;
+    await tx`update stage_history set at = at + ${d}::interval where seeded`;
+    await tx`update documents set at = at + ${d}::interval where seeded`;
+    // Persona snapshots move too, so "Reset this student" matches the refreshed desk.
+    await tx`update demo_snapshots set seeded_at = seeded_at + ${d}::interval`;
+    await tx`update demo_clock set anchor = now() where id = 1`;
+    return { shiftedMs: ms };
+  });
+}

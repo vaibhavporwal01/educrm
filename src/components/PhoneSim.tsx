@@ -204,12 +204,20 @@ export function PhoneSim() {
               <>
                 {app === "email" && !canEmail && <p className="soft text-sm">This persona has no email address.</p>}
                 {shown.length === 0 && canEmail && <p className="soft text-sm">No messages yet. Write to Northfield below.</p>}
-                {shown.map((m) => (
-                  <div key={m.id} className={"m" + (m.direction === "in" ? " u" : "")}>
-                    <Text body={m.body} />
-                    <small>{m.direction === "out" && m.author ? `${m.author}, ` : ""}{fmtTime24(new Date(m.at))}</small>
-                  </div>
-                ))}
+                {shown.map((m, i) => {
+                  // A day label before the first message of each day, as messaging apps do.
+                  const day = dayLabel(new Date(m.at));
+                  const newDay = i === 0 || dayLabel(new Date(shown[i - 1].at)) !== day;
+                  return (
+                    <div key={m.id}>
+                      {newDay && <p className="soft text-center my-2" style={{ fontSize: 12 }} role="separator" aria-label={day}>{day}</p>}
+                      <div className={"m" + (m.direction === "in" ? " u" : "")}>
+                        <Text body={m.body} />
+                        <small>{m.direction === "out" && m.author ? `${m.author}, ` : ""}{fmtTime24(new Date(m.at))}</small>
+                      </div>
+                    </div>
+                  );
+                })}
               </>
             )}
             <div ref={endRef} />
@@ -227,7 +235,7 @@ export function PhoneSim() {
         <div style={{ maxWidth: 420 }}>
           <h2 className="text-[16px]">Try this</h2>
           <ol className="mt-2 list-decimal pl-5 space-y-1">
-            <li>Send a WhatsApp with a phone number in it, like &quot;call my father on 98765 43210&quot;.</li>
+            <li>Send a WhatsApp with a phone number in it, like &quot;call my father on 00000 12345&quot;.</li>
             <li>Open the counsellor&apos;s desk in another window. The message arrives within 3 seconds, with the number sealed.</li>
             <li>Send an SMS as the same student. It joins the same timeline.</li>
             <li>Reply from the desk. The reply shows up here.</li>

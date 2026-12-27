@@ -3,6 +3,7 @@ import { withDb } from "@/lib/gate";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
+import { refreshSeededData } from "@/lib/demo";
 import { appendLog } from "@/lib/audit";
 import { clientIp } from "@/lib/net";
 import { checkPassword } from "@/lib/password";
@@ -44,6 +45,8 @@ export const POST = withDb(async (req: NextRequest) => {
     return reply(401, { error: "wrong_password", message: "That email and password don't match." });
   }
   await sql`update users set failed_logins = 0, locked_until = null where id = ${u.id}`;
+  // Reviewer mode: if the sample data is over 2 hours old, move it forward so the desk doesn't show "17 h late".
+  if (shared) await refreshSeededData(sql).catch((e) => console.error("demo refresh failed:", (e as Error).message));
   const token = await createSession(u.id);
   await appendLog({ actorId: u.id, actorRole: u.role, deviceId: null, ip, action: "sign_in", outcome: "allowed" }, sql);
   const res = reply(200, { user: { name: u.name, role: u.role }, serverTime: Date.now(), reviewerMode: env.reviewerMode() });

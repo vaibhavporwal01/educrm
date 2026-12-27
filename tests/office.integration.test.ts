@@ -361,7 +361,7 @@ describe.skipIf(!hasDb)("office gate against the database", () => {
     const done = await call(priya, "/api/office/follow-ups?tab=done");
     expect(done.json.rows.some((r: { id: string }) => r.id === add.json.id)).toBe(true);
     // A phone number in a follow-up is refused.
-    expect((await call(priya, `/api/office/students/${st.id}/follow-ups`, { method: "POST", body: { what: "Call 98765 43210", dueAt: due, channel: "call" } })).status).toBe(422);
+    expect((await call(priya, `/api/office/students/${st.id}/follow-ups`, { method: "POST", body: { what: "Call 00000 12345", dueAt: due, channel: "call" } })).status).toBe(422);
   });
 
   it("follow-ups are scoped on the server: a counsellor sees only their own, and can't touch another's", async () => {
@@ -399,6 +399,30 @@ describe.skipIf(!hasDb)("office gate against the database", () => {
     expect(rec.json.student.interest).toBe("high");
     expect(rec.json.documents.find((d: { name: string }) => d.name === "Class 12 marksheet").status).toBe("received");
     expect(rec.json.documents.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("reviewer sign-in moves stale seeded data forward, and leaves reviewers' rows and the register alone", async () => {
+    const [seededIx] = await sql<{ id: string; created_at: Date }[]>`select id, created_at from interactions where seeded order by created_at desc limit 1`;
+    const [mine] = await sql<{ id: string; created_at: Date }[]>`insert into interactions (student_id, channel, direction, body_redacted, seeded)
+      select student_id, 'note', 'internal', 'reviewer note', false from interactions where id = ${seededIx.id} returning id, created_at`;
+    const [waiting] = await sql<{ id: string; waiting_since: Date }[]>`select id, waiting_since from students s where seeded and waiting_since is not null
+      and not exists (select 1 from interactions i where i.student_id = s.id and not i.seeded) limit 1`;
+    const [log] = await sql<{ id: number; at: Date }[]>`select id, at from access_log order by id desc limit 1`;
+    await sql`update demo_clock set anchor = now() - interval '5 hours'`;
+    await login("aditya@example.com");
+    const [a] = await sql<{ created_at: Date }[]>`select created_at from interactions where id = ${seededIx.id}`;
+    const [b] = await sql<{ created_at: Date }[]>`select created_at from interactions where id = ${mine.id}`;
+    const [w] = await sql<{ waiting_since: Date }[]>`select waiting_since from students where id = ${waiting.id}`;
+    const [l] = await sql<{ at: Date }[]>`select at from access_log where id = ${log.id}`;
+    const hours = (x: Date, y: Date) => (x.getTime() - y.getTime()) / 3600000;
+    expect(hours(a.created_at, seededIx.created_at)).toBeGreaterThan(4.9);
+    expect(hours(w.waiting_since, waiting.waiting_since)).toBeGreaterThan(4.9);
+    expect(b.created_at.getTime()).toBe(mine.created_at.getTime());
+    expect(l.at.getTime()).toBe(log.at.getTime());
+    // A second sign-in right after doesn't move anything again.
+    await login("aditya@example.com");
+    const [a2] = await sql<{ created_at: Date }[]>`select created_at from interactions where id = ${seededIx.id}`;
+    expect(a2.created_at.getTime()).toBe(a.created_at.getTime());
   });
 
 });

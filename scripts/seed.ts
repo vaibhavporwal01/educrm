@@ -466,6 +466,9 @@ async function main() {
   console.log(counts.map((c) => `${c.t}: ${c.n}`).join(", "));
   const byCh = await sql<{ channel: string; n: number }[]>`select channel, count(*)::int n from interactions group by 1 order by 2 desc`;
   console.log("channels:", byCh.map((c) => `${c.channel} ${c.n}`).join(", "));
+  // Mark what the seed wrote, so reviewer mode can keep it fresh without touching reviewers' own work.
+  for (const t of ["students", "interactions", "follow_ups", "stage_history", "documents"]) await sql`update ${sql(t)} set seeded = true`;
+  await sql`insert into demo_clock (id, anchor) values (1, now()) on conflict (id) do update set anchor = now()`;
   // Reviewers can put a persona back to this state from the student phone.
   console.log("persona snapshots:", await snapshotPersonas(sql));
   await sql.end();
