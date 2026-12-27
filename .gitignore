@@ -11,3 +11,7 @@ Claude outputs/
 .env.test.local
 /public/sw.js
 coverage/
+NOTES.md
+PROMPTS.md
+CLAUDE.md
+.env.development.local

@@ -10,7 +10,10 @@
     "migrate": "tsx --conditions=react-server scripts/migrate.ts",
     "seed": "tsx --conditions=react-server scripts/seed.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "migrate:local": "EDUCRM_LOCAL=1 tsx --conditions=react-server scripts/migrate.ts",
+    "seed:local": "EDUCRM_LOCAL=1 tsx --conditions=react-server scripts/seed.ts",
+    "db:local": "docker start educrm-pg || docker run -d --name educrm-pg -e POSTGRES_PASSWORD=localdev -e POSTGRES_DB=educrm -p 54329:5432 postgres:16-alpine"
   },
   "dependencies": {
     "lucide-react": "^1.96.0",
