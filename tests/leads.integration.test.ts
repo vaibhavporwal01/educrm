@@ -197,6 +197,46 @@ describe.skipIf(!hasDb)("leads screens against the database", () => {
     });
   });
 
+  describe("overview", () => {
+    it("only managers can open it or change devices and networks", async () => {
+      expect((await call(arjun, "/api/office/overview")).status).toBe(403);
+      expect((await call(priya, "/api/office/overview")).status).toBe(403);
+      expect((await call(arjun, "/api/office/devices", { method: "POST", body: { deviceId: priya.deviceId, action: "revoke" } })).status).toBe(403);
+      const [net] = await sql`select id from office_networks limit 1`;
+      expect((await call(arjun, "/api/office/networks", { method: "POST", body: { networkId: net.id, active: false } })).status).toBe(403);
+    });
+
+    it("shows funnel and source counts that match the database, with no contacts", async () => {
+      const r = await call(sunil, "/api/office/overview?period=90");
+      expect(r.status).toBe(200);
+      expect(r.text).not.toMatch(PHONE_RE);
+      const [{ n }] = await sql`select count(*)::int n from students where created_at >= now() - interval '90 days'`;
+      const funnelTotal = r.json.funnel.reduce((a: number, f: { count: number }) => a + f.count, 0);
+      expect(Math.abs(funnelTotal - n)).toBeLessThanOrEqual(1);
+      const [{ w }] = await sql`select count(*)::int w from students where source = 'Walk-in' and created_at >= now() - interval '90 days'`;
+      expect(Math.abs(r.json.sources.find((s: { source: string }) => s.source === "Walk-in").enquiries - w)).toBeLessThanOrEqual(1);
+      expect(r.json.counsellors.length).toBe(6);
+      expect((await call(sunil, "/api/office/overview?period=7")).status).toBe(400);
+    });
+
+    it("a manager revokes a device, which is then refused on its next request", async () => {
+      const victim = await login("rahul@example.com");
+      expect((await call(victim, "/api/office/pipeline?stage=new")).status).toBe(200);
+      expect((await call(sunil, "/api/office/devices", { method: "POST", body: { deviceId: sunil.deviceId, action: "revoke" } })).status).toBe(400);
+      const r = await call(sunil, "/api/office/devices", { method: "POST", body: { deviceId: victim.deviceId, action: "revoke" } });
+      expect(r.status).toBe(200);
+      const after = await call(victim, "/api/office/pipeline?stage=new");
+      expect(after.status).toBe(401);
+      expect(after.json.error).toBe("device_revoked");
+    });
+
+    it("won't switch off the network the manager is on", async () => {
+      const r = await call(sunil, "/api/office/overview");
+      const current = r.json.networks.find((n: { current: boolean }) => n.current);
+      expect((await call(sunil, "/api/office/networks", { method: "POST", body: { networkId: current.id, active: false } })).status).toBe(400);
+    });
+  });
+
   afterAll(async () => {
     const extra = await sql`select id from students where name like 'Test %' and id = any(${touched})`;
     if (extra.length) await sql`delete from students where id = any(${extra.map((e) => e.id)})`;
