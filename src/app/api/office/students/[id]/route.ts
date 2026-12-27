@@ -31,9 +31,16 @@ export const GET = withOffice<{ id: string }>(async (ctx, { id }) => {
   if (!s) throw new Refusal("not_found", { action, studentId: id, detail: { reason: "out_of_scope_or_missing" } });
 
   // Opening more than 30 different students in 10 minutes locks the session.
-  const [{ n }] = await sql<{ n: number }[]>`
-    select count(distinct student_id)::int as n from access_log
-    where actor_id = ${user.id} and action = 'open_record' and outcome = 'allowed' and at > now() - interval '10 minutes' and student_id <> ${id}`;
+  // Reviewer mode: judges share demo accounts, so count per browser and sign-in; one judge can't lock out the next.
+  const shared = env.reviewerMode();
+  const [{ n }] = shared
+    ? await sql<{ n: number }[]>`
+      select count(distinct student_id)::int as n from access_log
+      where actor_id = ${user.id} and device_id = ${ctx.device.id} and action = 'open_record' and outcome = 'allowed'
+        and at > greatest(now() - interval '10 minutes', ${ctx.session.created_at}::timestamptz) and student_id <> ${id}`
+    : await sql<{ n: number }[]>`
+      select count(distinct student_id)::int as n from access_log
+      where actor_id = ${user.id} and action = 'open_record' and outcome = 'allowed' and at > now() - interval '10 minutes' and student_id <> ${id}`;
   if (n >= OPEN_LIMIT) {
     await sql`update sessions set locked_at = now(), locked_reason = 'Opened more than 30 students in 10 minutes' where id_hash = ${ctx.session.id_hash}`;
     await sql`insert into alerts (kind, severity, team_id, user_id, detail)

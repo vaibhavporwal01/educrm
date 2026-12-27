@@ -17,6 +17,7 @@ export type SessionRow = {
   locked_at: Date | null;
   locked_reason: string | null;
   expires_at: Date;
+  created_at: Date;
   name: string;
   role: Role;
   team_id: string | null;
@@ -55,7 +56,7 @@ export async function loadSession(req: NextRequest | Request): Promise<SessionRo
   const token = readToken(req);
   if (!token || token.length > 100) return null;
   const rows = await db()<SessionRow[]>`
-    select s.id_hash, s.user_id, s.device_id, s.simulated_outside, s.locked_at, s.locked_reason, s.expires_at,
+    select s.id_hash, s.user_id, s.device_id, s.simulated_outside, s.locked_at, s.locked_reason, s.expires_at, s.created_at,
            u.name, u.role, u.team_id, t.name as team_name, u.active, u.availability
     from sessions s join users u on u.id = s.user_id left join teams t on t.id = u.team_id
     where s.id_hash = ${hashToken(token)} and s.expires_at > now()`;

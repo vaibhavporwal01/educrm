@@ -40,11 +40,15 @@ export function PhoneSim() {
   const [down, setDown] = useState(false);
   const [ringingOut, setRingingOut] = useState(false);
   const [newS, setNewS] = useState<NewStudent | null>(null);
+  const [reviewerMode, setReviewerMode] = useState(false);
+  const [stopped, setStopped] = useState(false);
+  const [resetAsk, setResetAsk] = useState(false);
+  const [resetMsg, setResetMsg] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const endRef = useRef<HTMLDivElement>(null);
   const slow = useSlow(msgs === null && !down);
 
-  useEffect(() => { setNewS(loadNew()); fetch("/api/phone/personas").then((r) => r.json()).then((d) => setPersonas(d.personas ?? [])).catch(() => {}); }, []);
+  useEffect(() => { setNewS(loadNew()); fetch("/api/phone/personas").then((r) => r.json()).then((d) => { setPersonas(d.personas ?? []); setReviewerMode(!!d.reviewerMode); }).catch(() => {}); }, []);
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
 
   const ident = useCallback((): Record<string, string | null> => {
@@ -58,11 +62,11 @@ export function PhoneSim() {
     const r = await wakeFetch(`/api/phone/thread?${q}`);
     if (r.unreachable) { setDown(true); return; }
     setDown(false);
-    if (r.ok) { setMsgs(r.data.messages); setCall(r.data.call); }
+    if (r.ok) { setMsgs(r.data.messages); setCall(r.data.call); setStopped(!!r.data.contactStopped); }
     else if (r.status === 404 && who === "new") { const n = { ...loadNew(), token: null }; localStorage.setItem(NEW_KEY, JSON.stringify(n)); setNewS(n); setMsgs([]); }
   }, [who, newS, ident]);
 
-  useEffect(() => { setMsgs(null); load(); }, [who, load]);
+  useEffect(() => { setMsgs(null); setStopped(false); setResetAsk(false); setResetMsg(null); load(); }, [who, load]);
   useEffect(() => {
     const t = setInterval(() => { if (!document.hidden) load(); }, 2500);
     return () => clearInterval(t);
@@ -86,6 +90,15 @@ export function PhoneSim() {
   async function callAction(action: "answer" | "decline" | "end" | "missed", kind: "call" | "video" = call?.kind ?? "call") {
     await wakeFetch("/api/phone/call", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...ident(), action, callId: call?.id, kind }) });
     load();
+  }
+
+  // Reviewer mode: put this persona back the way the demo started. The access register keeps every entry.
+  async function reset() {
+    setResetMsg(null);
+    const r = await wakeFetch("/api/phone/reset", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ persona: who }) });
+    setResetAsk(false);
+    if (r.ok) { setResetMsg(`${persona?.name.split(" ")[0] ?? "This student"} is back to the start of the demo.`); setMsgs(null); load(); }
+    else setResetMsg(r.data.message ?? "Reset didn't work. Try again.");
   }
 
   // The access receipt. In real use the link comes by SMS; here it opens in a new tab.
@@ -131,6 +144,20 @@ export function PhoneSim() {
               {newS.token && <button className="soft text-sm underline mt-1" onClick={() => { localStorage.removeItem(NEW_KEY); setNewS(loadNew()); setMsgs([]); }}>Start another new student</button>}
             </div>
           )}
+          {reviewerMode && who !== "new" && persona && (
+            <div className="mt-3 mb-1">
+              {!resetAsk ? (
+                <button className="btn" onClick={() => setResetAsk(true)}>Reset this student</button>
+              ) : (
+                <div role="alertdialog" aria-label="Reset this student">
+                  <p className="text-sm mb-2">Put {persona.name.split(" ")[0]} back the way the demo started? Messages, stage, counsellor, follow-ups and consent go back. The access register keeps every entry.</p>
+                  <div className="flex gap-2"><button className="btn btn-p" onClick={reset}>Reset</button><button className="btn" onClick={() => setResetAsk(false)}>Keep</button></div>
+                </div>
+              )}
+              {resetMsg && <p className="soft text-sm mt-1" role="status">{resetMsg}</p>}
+              <p className="soft text-sm mt-1">For reviewers sharing this demo.</p>
+            </div>
+          )}
         </div>
 
         <div className="phone" aria-label="Simulated phone">
@@ -149,6 +176,12 @@ export function PhoneSim() {
                 {call.state === "ringing" && <button className="btn" onClick={() => callAction("answer")}><Phone className="ico" aria-hidden />Accept</button>}
                 <button className="btn" style={{ color: "var(--color-red)" }} onClick={() => callAction(call.state === "ringing" ? "decline" : "end")}><PhoneOff className="ico" aria-hidden />{call.state === "ringing" ? "Decline" : "End"}</button>
               </div>
+            </div>
+          )}
+          {stopped && (
+            <div className="px-3.5 py-2 text-sm" style={{ background: "var(--color-wash)", borderBottom: "1px solid var(--color-line)" }} role="status">
+              {persona?.name.split(" ")[0] ?? "This student"} stopped all contact from the access receipt. Northfield can&apos;t message or call.
+              {reviewerMode && who !== "new" && <> <button className="underline" onClick={() => setResetAsk(true)}>Reset this student</button> to try it again.</>}
             </div>
           )}
           <div className="flex-1 overflow-auto p-3.5">

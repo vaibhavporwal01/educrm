@@ -124,7 +124,7 @@ export function LoginFlow() {
           {error && <p className="late mb-3" role="alert">{error}</p>}
           <button className="btn btn-p w-full justify-center" style={{ height: 36 }} disabled={busy || !email || !password}>{busy ? "Checking" : "Sign in"}</button>
           <div className="mt-3"><WakingNote show={slow} /></div>
-          <p className="soft text-sm mt-4">Five wrong tries lock the account for 10 minutes.</p>
+          <p className="soft text-sm mt-4">{reviewerMode ? "Five wrong tries lock this account on this network for 10 minutes." : "Five wrong tries lock the account for 10 minutes."}</p>
           {reviewerMode && <p className="soft text-sm mt-2">This demo runs on free hosting, so the first load can take a few seconds.</p>}
         </form>
       )}

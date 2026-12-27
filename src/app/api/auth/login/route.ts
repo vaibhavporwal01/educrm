@@ -23,12 +23,20 @@ export const POST = withDb(async (req: NextRequest) => {
   const { email, password } = parsed.data;
   const [u] = await sql<{ id: string; name: string; role: string; password_hash: string; active: boolean; failed_logins: number; locked_until: Date | null }[]>`
     select id, name, role, password_hash, active, failed_logins, locked_until from users where email = ${email}`;
-  if (u?.locked_until && u.locked_until > new Date()) {
+  // Reviewer mode: judges share demo accounts, so wrong passwords lock the account only from that network, never for everyone.
+  const shared = env.reviewerMode();
+  if (shared && u && (await tooMany(sql, `login-fail:${u.id}:${ip}`, 5, 10))) {
+    return reply(429, { error: "locked", message: "Too many wrong passwords from this network. Try again in 10 min." });
+  }
+  if (!shared && u?.locked_until && u.locked_until > new Date()) {
     const mins = Math.ceil((u.locked_until.getTime() - Date.now()) / 60000);
     return reply(429, { error: "locked", message: `Too many wrong passwords. Try again in ${mins} min.` });
   }
   if (!u || !u.active || !checkPassword(password, u.password_hash)) {
-    if (u) {
+    if (u && shared) {
+      await hit(sql, `login-fail:${u.id}:${ip}`);
+      await appendLog({ actorId: u.id, actorRole: u.role, deviceId: null, ip, action: "sign_in", outcome: "denied", detail: { code: "wrong_password" } }, sql);
+    } else if (u) {
       const n = u.failed_logins + 1;
       await sql`update users set failed_logins = ${n >= 5 ? 0 : n}, locked_until = ${n >= 5 ? new Date(Date.now() + 10 * 60000) : null} where id = ${u.id}`;
       await appendLog({ actorId: u.id, actorRole: u.role, deviceId: null, ip, action: "sign_in", outcome: "denied", detail: { code: "wrong_password", tries: n } }, sql);

@@ -15,13 +15,16 @@ export function codeMatches(code: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-/** Five tries per person and per network in 10 minutes. */
+/**
+ * Five wrong codes per account on one network, and per network, in 10 minutes.
+ * Judges share demo accounts, so one judge's typos must not block the same account on another network.
+ */
 export async function codeRateLimited(sql: postgres.Sql, userId: string, ip: string): Promise<boolean> {
-  return (await tooMany(sql, `code-user:${userId}`, 5, 10)) || (await tooMany(sql, `code-ip:${ip}`, 5, 10));
+  return (await tooMany(sql, `code-user:${userId}:${ip}`, 5, 10)) || (await tooMany(sql, `code-ip:${ip}`, 5, 10));
 }
 
 export async function recordCodeTry(sql: postgres.Sql, userId: string, ip: string) {
-  await hit(sql, `code-user:${userId}`);
+  await hit(sql, `code-user:${userId}:${ip}`);
   await hit(sql, `code-ip:${ip}`);
 }
 

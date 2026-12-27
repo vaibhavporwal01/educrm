@@ -24,8 +24,10 @@ export const GET = withDb(async (req: NextRequest) => {
   const [c0] = await sql<CallRow[]>`select * from calls where student_id = ${who.studentId} and state <> 'ended' order by created_at desc limit 1`;
   const c = c0 ? await settle(sql, c0) : null;
   const [caller] = c?.user_id ? await sql<{ name: string }[]>`select name from users where id = ${c.user_id}` : [];
+  const [consent] = await sql<{ consent_status: string }[]>`select consent_status from students where id = ${who.studentId}`;
   return NextResponse.json({
     name: who.name,
+    contactStopped: consent?.consent_status === "withdrawn",
     messages: rows.reverse().map((r) => ({
       id: r.id, channel: r.channel, direction: r.direction, body: r.body_redacted, at: r.created_at, author: r.author ? firstName(r.author) : null,
       missed: !!r.meta?.missed, duration: typeof r.meta?.duration_sec === "number" ? r.meta.duration_sec : null, outcome: r.meta?.outcome ?? null,

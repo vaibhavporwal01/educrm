@@ -5,6 +5,7 @@ import postgres from "postgres";
 import { prepareContact } from "../src/lib/contacts";
 import { hashPassword } from "../src/lib/password";
 import { sealText } from "../src/lib/seal";
+import { snapshotPersonas } from "../src/lib/demo";
 
 const url = process.env.DATABASE_URL;
 const pw = process.env.DEMO_PASSWORD;
@@ -457,6 +458,8 @@ async function main() {
   console.log(counts.map((c) => `${c.t}: ${c.n}`).join(", "));
   const byCh = await sql<{ channel: string; n: number }[]>`select channel, count(*)::int n from interactions group by 1 order by 2 desc`;
   console.log("channels:", byCh.map((c) => `${c.channel} ${c.n}`).join(", "));
+  // Reviewers can put a persona back to this state from the student phone.
+  console.log("persona snapshots:", await snapshotPersonas(sql));
   await sql.end();
 }
 

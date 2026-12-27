@@ -41,6 +41,8 @@ async function route(path: string) {
     students: () => import("@/app/api/office/students/route"),
     meta: () => import("@/app/api/office/meta/route"),
     presence: () => import("@/app/api/office/presence/route"),
+    devices: () => import("@/app/api/office/devices/route"),
+    networks: () => import("@/app/api/office/networks/route"),
   };
   return { mod: await mods[name](), params: {} };
 }
@@ -58,9 +60,9 @@ async function call(a: Agent | null, path: string, opts: { method?: string; body
   return { status: res.status, text, json: JSON.parse(text) as Record<string, any>, headers: res.headers };
 }
 
-async function login(email: string): Promise<Agent> {
+async function login(email: string, ip = OFFICE_IP): Promise<Agent> {
   const { POST } = await import("@/app/api/auth/login/route");
-  const res = await POST(req("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: process.env.DEMO_PASSWORD }) }));
+  const res = await POST(req("/api/auth/login", { method: "POST", ip, headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: process.env.DEMO_PASSWORD }) }));
   expect(res.status).toBe(200);
   const cookie = res.headers.get("set-cookie")!.split(";")[0];
   const pair = await crypto.subtle.generateKey(ECDSA, false, ["sign", "verify"]);
@@ -68,7 +70,7 @@ async function login(email: string): Promise<Agent> {
   const reg = await import("@/app/api/auth/device/register/route");
   const body = JSON.stringify({ label: "Test desk", code: process.env.REVIEWER_CODE, publicKeyJwk: jwk });
   const h = await sigHeaders(pair.privateKey, "new", "POST", "/api/auth/device/register", body);
-  const r = await reg.POST(req("/api/auth/device/register", { method: "POST", headers: { cookie, "content-type": "application/json", ...h }, body }));
+  const r = await reg.POST(req("/api/auth/device/register", { method: "POST", ip, headers: { cookie, "content-type": "application/json", ...h }, body }));
   const data = await r.json();
   expect(r.status, JSON.stringify(data)).toBe(200);
   return { cookie, deviceId: data.device.id, key: pair.privateKey, jwk };
@@ -239,7 +241,9 @@ describe.skipIf(!hasDb)("office gate against the database", () => {
     const team = await sql<{ id: string }[]>`select s.id from students s join users u on u.team_id = s.team_id where u.email = 'kavita@example.com'
       and s.id not in (select student_id from access_log where actor_id = u.id and action = 'open_record' and at > now() - interval '10 minutes' and student_id is not null)
       order by s.id limit 40`;
-    const allowed = Math.max(0, 30 - prior);
+    // Reviewer mode counts per browser and sign-in, so a fresh login starts at zero.
+    void prior;
+    const allowed = 30;
     for (let i = 0; i < allowed; i++) expect((await call(kavita, `/api/office/students/${team[i].id}`)).status, `open ${i + 1}`).toBe(200);
     const over = await call(kavita, `/api/office/students/${team[allowed].id}`);
     expect(over.status).toBe(423);
@@ -248,6 +252,9 @@ describe.skipIf(!hasDb)("office gate against the database", () => {
     expect((await call(kavita, "/api/office/queue")).status).toBe(423);
     const alerts = await sql`select 1 from alerts a join users u on u.id = a.user_id where u.email = 'kavita@example.com' and a.kind = 'bulk_open' and a.created_at > now() - interval '1 minute'`;
     expect(alerts.length).toBeGreaterThan(0);
+    // Another judge on the same demo account, in another browser, is not locked out.
+    const nextJudge = await login("kavita@example.com");
+    expect((await call(nextJudge, `/api/office/students/${team[allowed + 1].id}`)).status).toBe(200);
   });
   it("refuses Connected for a call that was never answered, on the server", async () => {
     const { startCall } = await import("@/lib/calls");
@@ -263,5 +270,68 @@ describe.skipIf(!hasDb)("office gate against the database", () => {
     const ok = await call(priya, path, { method: "POST", body: { action: "outcome", outcome: "No answer", note: "Rang out" } });
     expect(ok.status).toBe(200);
     expect(ok.json.outcome).toBe("No answer");
+  });
+  it("a reviewer whose browser was revoked gets back in with the reviewer code", async () => {
+    const judge = await login("rahul@example.com");
+    expect((await call(judge, "/api/office/queue?poll=1")).status).toBe(200);
+    const rev = await call(sunil, "/api/office/devices", { method: "POST", body: { deviceId: judge.deviceId, action: "revoke" } });
+    expect(rev.status).toBe(200);
+    const locked = await call(judge, "/api/office/queue?poll=1");
+    expect(locked.status).toBe(401);
+    expect(locked.json.error).toBe("device_revoked");
+    const again = await login("rahul@example.com");
+    expect((await call(again, "/api/office/queue?poll=1")).status).toBe(200);
+  });
+
+  it("a reviewer whose network was switched off gets back in with the reviewer code", async () => {
+    const ip = "203.0.113.77";
+    const judge = await login("nisha@example.com", ip);
+    expect((await call(judge, "/api/office/queue?poll=1", { ip })).status).toBe(200);
+    const [net] = await sql<{ id: string }[]>`select id from office_networks where active and label = 'Reviewer network' and cidr like '203.0.113.%' order by created_at desc limit 1`;
+    expect((await call(sunil, "/api/office/networks", { method: "POST", body: { networkId: net.id, active: false } })).status).toBe(200);
+    const out = await call(judge, "/api/office/queue?poll=1", { ip });
+    expect(out.status).toBe(403);
+    expect(out.json.error).toBe("outside_office");
+    const { POST } = await import("@/app/api/auth/reviewer-network/route");
+    const body = JSON.stringify({ code: process.env.REVIEWER_CODE });
+    const h = await sigHeaders(judge.key, judge.deviceId, "POST", "/api/auth/reviewer-network", body);
+    const back = await POST(req("/api/auth/reviewer-network", { method: "POST", ip, headers: { cookie: judge.cookie, "content-type": "application/json", ...h }, body }));
+    expect(back.status).toBe(200);
+    expect((await call(judge, "/api/office/queue?poll=1", { ip })).status).toBe(200);
+  });
+
+  it("wrong passwords lock a demo account only from that network", async () => {
+    const { POST } = await import("@/app/api/auth/login/route");
+    const tryLogin = (ip: string, password: string) =>
+      POST(req("/api/auth/login", { method: "POST", ip, headers: { "content-type": "application/json" }, body: JSON.stringify({ email: "imran@example.com", password }) }));
+    const badIp = "198.51.100.23";
+    for (let i = 0; i < 5; i++) expect((await tryLogin(badIp, "wrong-" + i)).status).toBe(401);
+    expect((await tryLogin(badIp, process.env.DEMO_PASSWORD!)).status).toBe(429);
+    expect((await tryLogin("198.51.100.99", process.env.DEMO_PASSWORD!)).status).toBe(200);
+    await sql`delete from rate_events where key like 'login-%' and key like '%198.51.100.%'`;
+  });
+
+  it("reviewer reset puts a demo persona back and keeps every register entry", async () => {
+    const { resetPersona, personaStudentId } = await import("@/lib/demo");
+    const { stopAllContact } = await import("@/lib/receipt");
+    const id = (await personaStudentId(sql, "kabir"))!;
+    await stopAllContact(sql, id);
+    await sql`update students set stage = 'lost', lost_reason = 'Chose another college', owner_id = null where id = ${id}`;
+    await sql`insert into interactions (student_id, channel, direction, body_redacted) values (${id}, 'note', 'internal', 'demo change')`;
+    const [{ logs }] = await sql<{ logs: number }[]>`select count(*)::int as logs from access_log where student_id = ${id}`;
+    const r = await resetPersona(sql, "kabir");
+    expect(r.ok).toBe(true);
+    const [after] = await sql<{ stage: string; consent_status: string; owner: string | null; n: number }[]>`
+      select s.stage, s.consent_status, u.email as owner, (select count(*)::int from interactions i where i.student_id = s.id) n
+      from students s left join users u on u.id = s.owner_id where s.id = ${id}`;
+    expect(after.consent_status).toBe("given");
+    expect(after.owner).toBe("priya@example.com");
+    const [snap] = await sql<{ n: number; stage: string }[]>`select jsonb_array_length(data->'tables'->'interactions')::int as n, data->'student'->>'stage' as stage from demo_snapshots where persona = 'kabir'`;
+    expect(after.n).toBe(snap.n);
+    expect(after.stage).toBe(snap.stage);
+    const [{ logs2 }] = await sql<{ logs2: number }[]>`select count(*)::int as logs2 from access_log where student_id = ${id}`;
+    expect(logs2).toBeGreaterThanOrEqual(logs);
+    const [chain] = await sql<{ ok: boolean }[]>`select ok from verify_access_log()`;
+    expect(chain.ok).toBe(true);
   });
 });
