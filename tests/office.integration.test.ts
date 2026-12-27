@@ -33,6 +33,18 @@ async function route(path: string) {
   // Map a URL path to its route module and params.
   const cm = path.match(/^\/api\/office\/calls\/([^/?]+)/);
   if (cm) return { mod: await import("@/app/api/office/calls/[id]/route"), params: { id: cm[1] } };
+  const fm = path.match(/^\/api\/office\/follow-ups\/([^/?]+)/);
+  if (fm) return { mod: await import("@/app/api/office/follow-ups/[id]/route"), params: { id: fm[1] } };
+  const sub = path.match(/^\/api\/office\/students\/([^/?]+)\/(follow-ups|note|interest|documents)/);
+  if (sub) {
+    const subs: Record<string, () => Promise<Record<string, unknown>>> = {
+      "follow-ups": () => import("@/app/api/office/students/[id]/follow-ups/route"),
+      note: () => import("@/app/api/office/students/[id]/note/route"),
+      interest: () => import("@/app/api/office/students/[id]/interest/route"),
+      documents: () => import("@/app/api/office/students/[id]/documents/route"),
+    };
+    return { mod: await subs[sub[2]](), params: { id: sub[1] } };
+  }
   const m = path.match(/^\/api\/office\/students\/([^/?]+)/);
   if (m) return { mod: await import("@/app/api/office/students/[id]/route"), params: { id: m[1] } };
   const name = path.split("?")[0].replace("/api/office/", "");
@@ -43,6 +55,7 @@ async function route(path: string) {
     presence: () => import("@/app/api/office/presence/route"),
     devices: () => import("@/app/api/office/devices/route"),
     networks: () => import("@/app/api/office/networks/route"),
+    "follow-ups": () => import("@/app/api/office/follow-ups/route"),
   };
   return { mod: await mods[name](), params: {} };
 }
@@ -334,4 +347,58 @@ describe.skipIf(!hasDb)("office gate against the database", () => {
     const [chain] = await sql<{ ok: boolean }[]>`select ok from verify_access_log()`;
     expect(chain.ok).toBe(true);
   });
+  it("follow-ups: add, list on Today, mark done, and the next step follows", async () => {
+    const [st] = await sql<{ id: string }[]>`select s.id from students s join users u on u.id = s.owner_id where u.email = 'priya@example.com' and not s.is_demo_persona limit 1`;
+    const due = new Date(Date.now() + 30 * 60000).toISOString();
+    const add = await call(priya, `/api/office/students/${st.id}/follow-ups`, { method: "POST", body: { what: "Share hostel fees", dueAt: due, channel: "whatsapp" } });
+    expect(add.status).toBe(200);
+    const today = await call(priya, "/api/office/follow-ups?tab=today");
+    expect(today.status).toBe(200);
+    expect(today.json.rows.some((r: { id: string }) => r.id === add.json.id)).toBe(true);
+    const [s1] = await sql<{ next_step: string }[]>`select next_step from students where id = ${st.id}`;
+    expect(s1.next_step).toBeTruthy();
+    expect((await call(priya, `/api/office/follow-ups/${add.json.id}`, { method: "POST", body: { action: "done" } })).status).toBe(200);
+    const done = await call(priya, "/api/office/follow-ups?tab=done");
+    expect(done.json.rows.some((r: { id: string }) => r.id === add.json.id)).toBe(true);
+    // A phone number in a follow-up is refused.
+    expect((await call(priya, `/api/office/students/${st.id}/follow-ups`, { method: "POST", body: { what: "Call 98765 43210", dueAt: due, channel: "call" } })).status).toBe(422);
+  });
+
+  it("follow-ups are scoped on the server: a counsellor sees only their own, and can't touch another's", async () => {
+    const list = await call(priya, "/api/office/follow-ups?tab=week");
+    const [p] = await sql<{ id: string }[]>`select id from users where email = 'priya@example.com'`;
+    const ids = list.json.rows.map((r: { studentId: string }) => r.studentId);
+    if (ids.length) {
+      const owners = await sql<{ owner_id: string }[]>`select distinct owner_id from students where id in ${sql(ids)}`;
+      expect(owners.every((o) => o.owner_id === p.id)).toBe(true);
+    }
+    const [other] = await sql<{ id: string; sid: string }[]>`select f.id, f.student_id as sid from follow_ups f join students s on s.id = f.student_id join users u on u.id = s.owner_id
+      where u.email = 'rahul@example.com' and f.done_at is null limit 1`;
+    expect((await call(priya, `/api/office/follow-ups/${other.id}`, { method: "POST", body: { action: "done" } })).status).toBe(404);
+    expect((await call(priya, `/api/office/students/${other.sid}/note`, { method: "POST", body: { text: "hi" } })).status).toBe(404);
+    // A manager has no follow-ups list.
+    expect((await call(sunil, "/api/office/follow-ups?tab=today")).status).toBe(403);
+  });
+
+  it("internal note is saved on the timeline, never sent, and refuses contact details", async () => {
+    const [st] = await sql<{ id: string }[]>`select s.id from students s join users u on u.id = s.owner_id where u.email = 'priya@example.com' and not s.is_demo_persona limit 1`;
+    const ok = await call(priya, `/api/office/students/${st.id}/note`, { method: "POST", body: { text: "Father prefers calls after 7 PM." } });
+    expect(ok.status).toBe(200);
+    const [ix] = await sql<{ channel: string; direction: string }[]>`select channel, direction from interactions where id = ${ok.json.id}`;
+    expect(ix).toEqual({ channel: "note", direction: "internal" });
+    expect((await call(priya, `/api/office/students/${st.id}/note`, { method: "POST", body: { text: "mail a.b@gmail.com" } })).status).toBe(422);
+  });
+
+  it("interest and documents checklist save, and only known documents are accepted", async () => {
+    const [st] = await sql<{ id: string }[]>`select s.id from students s join users u on u.id = s.owner_id where u.email = 'priya@example.com' and not s.is_demo_persona limit 1`;
+    expect((await call(priya, `/api/office/students/${st.id}/interest`, { method: "POST", body: { interest: "high" } })).status).toBe(200);
+    expect((await call(priya, `/api/office/students/${st.id}/interest`, { method: "POST", body: { interest: "very" } })).status).toBe(400);
+    expect((await call(priya, `/api/office/students/${st.id}/documents`, { method: "POST", body: { name: "Class 12 marksheet", status: "received" } })).status).toBe(200);
+    expect((await call(priya, `/api/office/students/${st.id}/documents`, { method: "POST", body: { name: "Passport scan", status: "received" } })).status).toBe(400);
+    const rec = await call(priya, `/api/office/students/${st.id}`);
+    expect(rec.json.student.interest).toBe("high");
+    expect(rec.json.documents.find((d: { name: string }) => d.name === "Class 12 marksheet").status).toBe("received");
+    expect(rec.json.documents.length).toBeGreaterThanOrEqual(4);
+  });
+
 });

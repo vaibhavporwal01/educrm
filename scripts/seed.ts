@@ -435,6 +435,14 @@ async function main() {
     { name: "Missed you", channel: "sms", language: "English", body: "Northfield Admissions: we tried to reach you about {course}. Reply or call back on the office number." },
     { name: "Documents pending", channel: "sms", language: "English", body: "Northfield Admissions: please send your pending documents to complete your {course} application." },
     { name: "Follow-up", channel: "email", language: "English", body: "Dear {name},\n\nThank you for your interest in {course} at Northfield Business School. Here is what happens next." },
+    { name: "Documents pending", channel: "whatsapp", language: "English", body: "Hi {name}, to finish your {course} application we still need a few documents. Send them here or bring them to the office." },
+    { name: "Documents pending", channel: "whatsapp", language: "Hindi", body: "Namaste {name}, {course} application ke liye kuch documents baaki hain. Yahan bhej dijiye ya office le aaiye." },
+    { name: "Call back", channel: "whatsapp", language: "Hindi", body: "Namaste {name}, maine {course} ke baare mein call kiya tha. Baat karne ka sahi samay kya hai?" },
+    { name: "Call back", channel: "whatsapp", language: "Marathi", body: "Namaskar {name}, {course} baddal mi call kela hota. Bolayla kadhi vel aahe?" },
+    { name: "Missed you", channel: "sms", language: "Hindi", body: "Northfield Admissions: {course} ke liye humne aapse sampark karne ki koshish ki. Reply kijiye ya office number par call kijiye." },
+    { name: "Campus visit", channel: "webchat", language: "English", body: "Campus visits run Monday to Saturday, 10 AM to 4 PM. Which day suits you, {name}?" },
+    { name: "Fee structure", channel: "webchat", language: "English", body: "Here is the fee structure for {course}. Ask me anything about it here." },
+    { name: "Documents pending", channel: "email", language: "English", body: "Dear {name},\n\nTo complete your {course} application we still need the documents marked pending. You can reply with them or bring them to the office." },
   ];
   await chunk("templates", templates);
 

@@ -60,3 +60,11 @@ Short notes on choices made while building, so reviewers and the team can see wh
 - **Contact stopped.** If a persona stopped all contact, `/phone` says so above the thread and offers the reset there.
 - **Revoked browser or switched-off network.** A revoked reviewer signs in again and registers with the reviewer code, which makes a new active device. A reviewer whose network was switched off enters the code on the locked screen, which adds the network again. Both have tests.
 - **Shared accounts.** Judges share the demo logins, so in reviewer mode: five wrong passwords lock that account only from that network (never `users.locked_until`); wrong reviewer codes are limited per account and network; the 30-students-in-10-minutes lock counts per browser since sign-in, so another judge on the same account isn't locked. Outside reviewer mode the stricter per-account rules stay.
+
+## Prompt 3 item 7: follow-ups, notes, documents, interest, templates
+
+- **Follow-ups page** (`/follow-ups`, counsellors and leads): Today (includes anything overdue), Overdue, This week, Done (last 14 days). Scoped on the server like the students list; a manager gets 403, another counsellor's follow-up gets 404. Adding or closing a follow-up keeps the student's "next step" equal to the earliest open follow-up.
+- **Internal notes** are timeline entries with channel `note`, labelled "Not sent to the student". Notes and follow-ups refuse phone numbers and emails (422), the same check as outbound messages.
+- **Documents** are a checklist per course (MBA and MCA add a graduation marksheet). Pending, received, checked. No files are uploaded or stored; the server accepts only names on the course's list.
+- **Interest**: high, medium, low or not set, set from the details panel.
+- **Templates**: the composer already offered templates; the seed now has web chat, Hindi and Marathi ones too. Template editing isn't built; templates are seed data.
