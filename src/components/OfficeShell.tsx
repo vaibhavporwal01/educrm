@@ -17,7 +17,7 @@ const NAV: NavItem[] = [
   { href: "/desk", label: "My desk", icon: Inbox, roles: ["counsellor", "lead", "manager"], ready: true },
   { href: "/students", label: "Students", icon: Users, roles: ["counsellor", "lead", "manager"], ready: true },
   { href: "/pipeline", label: "Pipeline", icon: Columns3, roles: ["counsellor", "lead", "manager"], ready: true },
-  { href: "/follow-ups", label: "Follow-ups", icon: ListChecks, roles: ["counsellor", "lead"], ready: false },
+  { href: "/follow-ups", label: "Follow-ups", icon: ListChecks, roles: ["counsellor", "lead"], ready: true },
   { href: "/walk-in", label: "Walk-in", icon: DoorOpen, roles: ["counsellor", "lead", "manager"], ready: true },
   { href: "/team", label: "Team", icon: UsersRound, roles: ["lead"], ready: true },
   { href: "/overview", label: "Overview", icon: LayoutDashboard, roles: ["manager"], ready: true },
