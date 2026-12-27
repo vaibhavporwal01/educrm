@@ -1,0 +1,82 @@
+import { withOffice, Refusal } from "@/lib/gate";
+import { env } from "@/lib/env";
+import { studentScope, UUID_RE } from "@/lib/scope";
+import { replyDueAt } from "@/lib/time";
+import { firstName, ROLE_LABEL } from "@/lib/present";
+
+export const runtime = "nodejs";
+
+const OPEN_LIMIT = 30;
+
+type Student = {
+  id: string; name: string; course: string; language: string; city: string | null; source: string; interest: string | null; stage: string;
+  owner_id: string | null; owner_name: string | null; team_id: string | null; assigned_reason: string | null; consent_status: string; consent_at: Date | null;
+  consent_channels: string[]; under_18: boolean; guardian_name: string | null; guardian_relation: string | null; preferred_channel: string | null;
+  best_time: string | null; intake: string | null; last_exam: string | null; lost_reason: string | null; next_step: string | null; next_step_at: Date | null;
+  waiting_since: Date | null; created_at: Date;
+};
+
+/** Opens one student record. Always writes a register entry and returns a viewId for polling. */
+export const GET = withOffice<{ id: string }>(async (ctx, { id }) => {
+  const { sql, user } = ctx;
+  const action = "open_record";
+  if (!UUID_RE.test(id)) throw new Refusal("not_found", { action });
+  const [s] = await sql<Student[]>`
+    select s.*, u.name as owner_name from students s left join users u on u.id = s.owner_id
+    where s.id = ${id} and ${studentScope(sql, user)}`;
+  // Out of scope looks the same as missing.
+  if (!s) throw new Refusal("not_found", { action, studentId: id, detail: { reason: "out_of_scope_or_missing" } });
+
+  // Opening more than 30 different students in 10 minutes locks the session.
+  const [{ n }] = await sql<{ n: number }[]>`
+    select count(distinct student_id)::int as n from access_log
+    where actor_id = ${user.id} and action = 'open_record' and outcome = 'allowed' and at > now() - interval '10 minutes' and student_id <> ${id}`;
+  if (n >= OPEN_LIMIT) {
+    await sql`update sessions set locked_at = now(), locked_reason = 'Opened more than 30 students in 10 minutes' where id_hash = ${ctx.session.id_hash}`;
+    await sql`insert into alerts (kind, severity, team_id, user_id, detail)
+      values ('bulk_open', 'critical', ${user.teamId}, ${user.id}, ${`${user.name} opened more than ${OPEN_LIMIT} students in 10 minutes. Session locked.`})`;
+    throw new Refusal("session_locked", { action, studentId: id, detail: { reason: "bulk_open", opened: n } });
+  }
+
+  const contacts = await sql<{ id: string; kind: string; label: string; masked: string; bad: boolean }[]>`
+    select id, kind, label, masked, bad from contact_points where student_id = ${id} order by kind desc, created_at`;
+  const timeline = await sql<{ id: string; channel: string; direction: string; body_redacted: string; meta: Record<string, unknown>; created_at: Date; author: string | null }[]>`
+    select i.id, i.channel, i.direction, i.body_redacted, i.meta, i.created_at, u.name as author
+    from interactions i left join users u on u.id = i.author_user_id where i.student_id = ${id} order by i.created_at asc limit 300`;
+  const followUps = await sql<{ id: string; due_at: Date; what: string; channel: string; done_at: Date | null }[]>`
+    select id, due_at, what, channel, done_at from follow_ups where student_id = ${id} and done_at is null order by due_at limit 10`;
+  const documents = await sql<{ name: string; status: string }[]>`select name, status from documents where student_id = ${id} order by name`;
+  const opened = await sql<{ name: string | null; role: string | null; at: Date }[]>`
+    select u.name, a.actor_role as role, a.at from access_log a left join users u on u.id = a.actor_id
+    where a.student_id = ${id} and a.action = 'open_record' and a.outcome = 'allowed' order by a.id desc limit 5`;
+  const [view] = await sql<{ id: string }[]>`
+    insert into record_views (user_id, session_hash, student_id, expires_at) values (${user.id}, ${ctx.session.id_hash}, ${id}, now() + interval '15 minutes') returning id`;
+
+  // Only known, safe meta fields leave the server.
+  const META_KEYS = ["missed", "duration_sec", "outcome", "with", "where", "subject", "simulated"];
+  return {
+    body: {
+      viewId: view.id,
+      student: {
+        id: s.id, name: s.name, course: s.course, language: s.language, city: s.city, source: s.source, interest: s.interest, stage: s.stage,
+        owner: s.owner_name, assignedReason: s.assigned_reason, consentStatus: s.consent_status, consentAt: s.consent_at, consentChannels: s.consent_channels,
+        under18: s.under_18, guardianName: s.guardian_name, guardianRelation: s.guardian_relation, preferredChannel: s.preferred_channel, bestTime: s.best_time,
+        intake: s.intake, lastExam: s.last_exam, lostReason: s.lost_reason, nextStep: s.next_step, nextStepAt: s.next_step_at,
+        replyDueAt: s.waiting_since ? replyDueAt(s.waiting_since, env.reviewerMode()) : null, createdAt: s.created_at,
+      },
+      contacts: contacts.map((c) => ({ id: c.id, kind: c.kind, label: c.label, masked: c.masked, bad: c.bad })),
+      timeline: timeline.map((t) => ({
+        id: t.id, channel: t.channel, direction: t.direction, body: t.body_redacted, at: t.created_at,
+        author: t.author ? firstName(t.author) : null,
+        meta: Object.fromEntries(Object.entries(t.meta ?? {}).filter(([k]) => META_KEYS.includes(k))),
+      })),
+      followUps, documents,
+      openedBy: [
+        { who: `${firstName(user.name)}, ${ROLE_LABEL[user.role]}`, at: new Date() },
+        ...opened.map((o) => ({ who: `${firstName(o.name)}, ${ROLE_LABEL[o.role ?? ""] ?? "staff"}`, at: o.at })),
+      ].slice(0, 5),
+      serverTime: Date.now(),
+    },
+    log: { action, studentId: id },
+  };
+});
