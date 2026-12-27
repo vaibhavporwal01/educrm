@@ -83,15 +83,37 @@ export type OfficeResponse<T> = { ok: boolean; status: number; data: T & { error
 export const LOCK_EVENT = "educrm:locked";
 export type LockDetail = { code: string; entry?: number; notified?: string | null; simulated?: boolean; reviewerMode?: boolean; reason?: string };
 
-/** Signed call to an /api/office route. Raises the lock event when the server says the office is shut. */
+export const UNREACHABLE_EVENT = "educrm:unreachable";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const WAITS = [2000, 4000];
+
+/**
+ * Signed call to an /api/office route. Raises the lock event when the server says the office is shut.
+ * While the database wakes up (503 waking, or no answer), it retries with a fresh nonce and signature each time.
+ */
 export async function officeFetch<T = Record<string, unknown>>(path: string, init: { method?: string; body?: unknown } = {}): Promise<OfficeResponse<T>> {
   const method = (init.method ?? "GET").toUpperCase();
   const body = init.body === undefined ? "" : JSON.stringify(init.body);
   const d = await loadDevice();
-  const headers: Record<string, string> = body ? { "content-type": "application/json" } : {};
-  if (d?.deviceId) Object.assign(headers, await signRequest(d.privateKey, method, path, body, d.deviceId));
-  const res = await fetch(path, { method, headers, body: body || undefined, credentials: "same-origin", cache: "no-store" });
-  const data = (await res.json().catch(() => ({ error: "bad_response" }))) as OfficeResponse<T>["data"];
+  let res: Response | null = null;
+  let data = { error: "waking" } as OfficeResponse<T>["data"];
+  for (let attempt = 0; attempt <= WAITS.length; attempt++) {
+    const headers: Record<string, string> = body ? { "content-type": "application/json" } : {};
+    if (d?.deviceId) Object.assign(headers, await signRequest(d.privateKey, method, path, body, d.deviceId));
+    try {
+      res = await fetch(path, { method, headers, body: body || undefined, credentials: "same-origin", cache: "no-store" });
+      data = (await res.json().catch(() => ({ error: "bad_response" }))) as OfficeResponse<T>["data"];
+      if (!(res.status === 503 && data?.error === "waking")) break;
+    } catch {
+      res = null;
+      data = { error: "waking" } as OfficeResponse<T>["data"];
+    }
+    if (attempt < WAITS.length) await sleep(WAITS[attempt]);
+  }
+  if (!res || data?.error === "waking") {
+    window.dispatchEvent(new CustomEvent(UNREACHABLE_EVENT));
+    return { ok: false, status: res?.status ?? 503, data: { ...data, error: "waking" } };
+  }
   const code = data?.error;
   if (code === "outside_office" || code === "session_locked") {
     window.dispatchEvent(new CustomEvent<LockDetail>(LOCK_EVENT, { detail: { code, ...(data as object) } as LockDetail }));
@@ -101,10 +123,21 @@ export async function officeFetch<T = Record<string, unknown>>(path: string, ini
   return { ok: res.ok, status: res.status, data };
 }
 
-/** Signed call to an /api/auth route with a given key (registration and binding). */
+/** Plain fetch for public and auth routes, with the same wake-up retries. */
+export async function wakeFetch(path: string, init: RequestInit = {}, makeInit?: () => Promise<RequestInit>): Promise<{ ok: boolean; status: number; data: Record<string, any>; unreachable: boolean }> {
+  for (let attempt = 0; attempt <= WAITS.length; attempt++) {
+    try {
+      const res = await fetch(path, { credentials: "same-origin", cache: "no-store", ...(makeInit ? await makeInit() : init) });
+      const data = (await res.json().catch(() => ({}))) as Record<string, any>;
+      if (!(res.status === 503 && data?.error === "waking")) return { ok: res.ok, status: res.status, data, unreachable: false };
+    } catch { /* network error: retry */ }
+    if (attempt < WAITS.length) await sleep(WAITS[attempt]);
+  }
+  return { ok: false, status: 503, data: { error: "waking" }, unreachable: true };
+}
+
+/** Signed call to an /api/auth route with a given key (registration and binding). Each retry is signed again. */
 export async function keyFetch(path: string, key: CryptoKey, deviceId: string, payload: unknown) {
   const body = JSON.stringify(payload);
-  const headers = { "content-type": "application/json", ...(await signRequest(key, "POST", path, body, deviceId)) };
-  const res = await fetch(path, { method: "POST", headers, body, credentials: "same-origin", cache: "no-store" });
-  return { ok: res.ok, status: res.status, data: (await res.json().catch(() => ({}))) as Record<string, any> };
+  return wakeFetch(path, {}, async () => ({ method: "POST", headers: { "content-type": "application/json", ...(await signRequest(key, "POST", path, body, deviceId)) }, body }));
 }

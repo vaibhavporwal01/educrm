@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { withDb } from "@/lib/gate";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
@@ -12,7 +13,7 @@ export const runtime = "nodejs";
 const Body = z.object({ code: z.string().max(100) });
 
 /** Reviewer mode only: when a reviewer's IP changes, entering the code again adds the new network. */
-export async function POST(req: NextRequest) {
+export const POST = withDb(async (req: NextRequest) => {
   if (!env.reviewerMode()) return reply(404, { error: "not_found" });
   const sql = db();
   const ip = clientIp(req.headers, env.onVercel());
@@ -35,4 +36,4 @@ export async function POST(req: NextRequest) {
   await sql`update sessions set simulated_outside = false where id_hash = ${s.id_hash}`;
   const entry = await appendLog({ actorId: s.user_id, actorRole: s.role, deviceId: s.device_id, ip, action: "add_reviewer_network", outcome: "allowed", detail: { network } }, sql);
   return reply(200, { network, entry });
-}
+});

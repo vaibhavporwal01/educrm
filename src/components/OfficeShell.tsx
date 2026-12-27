@@ -3,7 +3,8 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Building2, Lock, Inbox, Users, Columns3, ListChecks, DoorOpen, BookCheck, ShieldAlert, UsersRound, ChartNoAxesColumn, LayoutDashboard, LogOut } from "lucide-react";
-import { LOCK_EVENT, officeFetch, type LockDetail, keyFetch, loadDevice } from "@/lib/client/device";
+import { LOCK_EVENT, UNREACHABLE_EVENT, officeFetch, type LockDetail, keyFetch, loadDevice, wakeFetch } from "@/lib/client/device";
+import { Unreachable, useRecover, useSlow, WakingNote } from "@/lib/client/wake";
 
 type Me = { name: string; role: "counsellor" | "lead" | "manager"; teamName: string | null; availability?: string };
 type Ctx = { me: Me; network: string; device: string; reviewerMode: boolean };
@@ -17,12 +18,12 @@ const NAV: NavItem[] = [
   { href: "/students", label: "Students", icon: Users, roles: ["counsellor", "lead", "manager"], ready: true },
   { href: "/pipeline", label: "Pipeline", icon: Columns3, roles: ["counsellor", "lead", "manager"], ready: false },
   { href: "/follow-ups", label: "Follow-ups", icon: ListChecks, roles: ["counsellor", "lead"], ready: false },
-  { href: "/walk-in", label: "Walk-in", icon: DoorOpen, roles: ["counsellor", "lead"], ready: false },
+  { href: "/walk-in", label: "Walk-in", icon: DoorOpen, roles: ["counsellor", "lead", "manager"], ready: true },
   { href: "/team", label: "Team", icon: UsersRound, roles: ["lead"], ready: false },
   { href: "/overview", label: "Overview", icon: LayoutDashboard, roles: ["manager"], ready: false },
   { href: "/analytics", label: "Analytics", icon: ChartNoAxesColumn, roles: ["lead", "manager"], ready: false },
   { href: "/register", label: "Access register", icon: BookCheck, roles: ["counsellor", "lead", "manager"], ready: false },
-  { href: "/break-in", label: "Break-in test", icon: ShieldAlert, roles: ["counsellor", "lead", "manager"], ready: false },
+  { href: "/break-in", label: "Break-in test", icon: ShieldAlert, roles: ["counsellor", "lead", "manager"], ready: true },
 ];
 
 const ROLE: Record<Me["role"], string> = { counsellor: "Counsellor", lead: "Team lead", manager: "Manager" };
@@ -42,15 +43,16 @@ export function OfficeShell({ children }: { children: React.ReactNode }) {
 
   const check = useCallback(async () => {
     setState({ kind: "loading" });
-    const r = await fetch("/api/auth/me", { cache: "no-store" });
-    const data = await r.json().catch(() => ({}));
+    const r = await wakeFetch("/api/auth/me");
+    const data = r.data;
+    if (r.unreachable) { setState({ kind: "error", message: "" }); return; }
     if (!r.ok || !data.user) { window.location.assign("/?reason=not_signed_in"); return; }
     if (!data.device || data.device.status !== "active") { window.location.assign("/?reason=no_device_proof"); return; }
     setMe(data.user);
     const p = await officeFetch<{ network: string; device: string; reviewerMode: boolean }>("/api/office/presence");
     if (p.ok) setState({ kind: "open", ctx: { me: data.user, network: p.data.network, device: p.data.device, reviewerMode: p.data.reviewerMode } });
     else if (p.data.error === "outside_office" || p.data.error === "session_locked") setState({ kind: "locked", lock: { code: p.data.error, ...(p.data as object) } as LockDetail, me: data.user, reviewerMode: !!data.reviewerMode });
-    else if (p.status >= 500 || p.data.error === "bad_response") setState({ kind: "error", message: "The server didn't answer. Check your connection and try again." });
+    else if (p.status >= 500 || p.data.error === "bad_response" || p.data.error === "waking") setState({ kind: "error", message: "" });
   }, []);
 
   useEffect(() => { check(); }, [check]);
@@ -61,6 +63,15 @@ export function OfficeShell({ children }: { children: React.ReactNode }) {
     window.addEventListener(LOCK_EVENT, onLock);
     return () => window.removeEventListener(LOCK_EVENT, onLock);
   }, [me]);
+
+  // After all retries fail anywhere, show "Can't reach EduCRM", then recover by itself.
+  useEffect(() => {
+    const onDown = () => setState({ kind: "error", message: "" });
+    window.addEventListener(UNREACHABLE_EVENT, onDown);
+    return () => window.removeEventListener(UNREACHABLE_EVENT, onDown);
+  }, []);
+  useRecover(state.kind === "error", check);
+  const slow = useSlow(state.kind === "loading");
 
   async function setOutside(outside: boolean) {
     setBusy(true);
@@ -117,8 +128,8 @@ export function OfficeShell({ children }: { children: React.ReactNode }) {
           )}
         </nav>
         {state.kind === "open" && <OfficeContext.Provider value={state.ctx}><div className="min-h-0 flex flex-col overflow-hidden">{children}</div></OfficeContext.Provider>}
-        {state.kind === "loading" && <div className="pane" aria-busy="true"><div className="head"><span className="ph" style={{ width: 160 }} /></div>{[0, 1, 2, 3, 4].map((i) => <div key={i} className="q"><span className="ph" style={{ width: 120 + i * 20 }} /><span className="ph mt-2" style={{ width: 220 }} /></div>)}</div>}
-        {state.kind === "error" && <div className="shutpane"><div><h1>Can&apos;t reach EduCRM</h1><p className="soft">{state.message}</p><button className="btn mt-4" onClick={check}>Try again</button></div></div>}
+        {state.kind === "loading" && <div className="pane" aria-busy="true"><div className="head"><span className="ph" style={{ width: 160 }} /></div>{slow && <div className="px-4 py-3" style={{ borderBottom: "1px solid var(--color-line)" }}><WakingNote show /></div>}{[0, 1, 2, 3, 4].map((i) => <div key={i} className="q"><span className="ph" style={{ width: 120 + i * 20 }} /><span className="ph mt-2" style={{ width: 220 }} /></div>)}</div>}
+        {state.kind === "error" && <div className="shutpane"><Unreachable onRetry={check} /></div>}
         {state.kind === "locked" && <Locked lock={state.lock} reviewer={reviewer} onRetry={check} />}
       </main>
     </div>

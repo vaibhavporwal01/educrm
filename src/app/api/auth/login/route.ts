@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { withDb } from "@/lib/gate";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
@@ -11,7 +12,7 @@ import { reply, tooMany, hit } from "@/lib/proof";
 export const runtime = "nodejs";
 const Body = z.object({ email: z.string().trim().toLowerCase().email().max(200), password: z.string().min(1).max(200) });
 
-export async function POST(req: NextRequest) {
+export const POST = withDb(async (req: NextRequest) => {
   const sql = db();
   const ip = clientIp(req.headers, env.onVercel());
   const parsed = Body.safeParse(await req.json().catch(() => null));
@@ -40,4 +41,4 @@ export async function POST(req: NextRequest) {
   const res = reply(200, { user: { name: u.name, role: u.role }, serverTime: Date.now(), reviewerMode: env.reviewerMode() });
   res.cookies.set(SESSION_COOKIE, token, cookieOptions(SESSION_HOURS * 3600));
   return res;
-}
+});

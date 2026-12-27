@@ -1,9 +1,10 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { createDeviceKey, forgetDevice, keyFetch, loadDevice, saveDeviceId, setServerTime } from "@/lib/client/device";
+import { createDeviceKey, forgetDevice, keyFetch, loadDevice, saveDeviceId, setServerTime, wakeFetch } from "@/lib/client/device";
+import { Unreachable, useRecover, useSlow, useWakeOnOpen, WakingNote } from "@/lib/client/wake";
 
-type Step = "checking" | "password" | "register" | "pending";
+type Step = "checking" | "password" | "register" | "pending" | "unreachable";
 
 const REASONS: Record<string, string> = {
   not_signed_in: "Your session ended. Sign in again.",
@@ -31,6 +32,7 @@ export function LoginFlow() {
     const d = await loadDevice();
     if (d?.deviceId) {
       const r = await keyFetch("/api/auth/device/bind", d.privateKey, d.deviceId, { deviceId: d.deviceId });
+      if (r.unreachable) { setStep("unreachable"); return; }
       if (r.ok && r.data.device?.status === "active") { router.replace("/desk"); return; }
       if (r.ok && r.data.device?.status === "pending") { setStep("pending"); return; }
       await forgetDevice();
@@ -38,31 +40,37 @@ export function LoginFlow() {
     setStep("register");
   }
 
-  useEffect(() => {
+  useWakeOnOpen();
+
+  const check = useCallback(async () => {
+    setStep("checking");
     const reason = new URLSearchParams(window.location.search).get("reason");
     if (reason && REASONS[reason]) setNote(REASONS[reason]);
-    (async () => {
-      const r = await fetch("/api/auth/me", { cache: "no-store" });
-      const data = await r.json().catch(() => ({}));
-      setReviewerMode(!!data.reviewerMode);
-      if (data.serverTime) setServerTime(data.serverTime);
-      if (r.ok && data.user) {
-        if (data.device?.status === "active" && reason !== "no_device_proof" && reason !== "device_revoked") { await afterSignIn(data.user.name); return; }
-        if (data.device?.status === "pending") { setWho(data.user.name); setStep("pending"); return; }
-        await afterSignIn(data.user.name);
-        return;
-      }
-      setStep("password");
-    })();
+    const r = await wakeFetch("/api/auth/me");
+    const data = r.data;
+    if (r.unreachable) { setStep("unreachable"); return; }
+    setReviewerMode(!!data.reviewerMode);
+    if (data.serverTime) setServerTime(data.serverTime);
+    if (r.ok && data.user) {
+      if (data.device?.status === "pending") { setWho(data.user.name); setStep("pending"); return; }
+      await afterSignIn(data.user.name);
+      return;
+    }
+    setStep("password");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => { check(); }, [check]);
+  useRecover(step === "unreachable", check);
+  const slow = useSlow(step === "checking" || busy);
 
   async function signIn(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
-      const r = await fetch("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
-      const data = await r.json().catch(() => ({}));
+      const r = await wakeFetch("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
+      const data = r.data;
+      if (r.unreachable) { setStep("unreachable"); return; }
       if (!r.ok) { setError(data.message ?? "Sign-in failed. Try again."); return; }
       setServerTime(data.serverTime);
       setReviewerMode(!!data.reviewerMode);
@@ -78,6 +86,7 @@ export function LoginFlow() {
       let d = await loadDevice();
       if (!d || d.deviceId) d = await createDeviceKey();
       const r = await keyFetch("/api/auth/device/register", d.privateKey, "new", { label, code, publicKeyJwk: d.publicJwk });
+      if (r.unreachable) { setStep("unreachable"); return; }
       if (!r.ok) { setError(r.data.message ?? "Registration failed. Try again."); return; }
       await saveDeviceId(r.data.device.id);
       if (r.data.serverTime) setServerTime(r.data.serverTime);
@@ -93,7 +102,15 @@ export function LoginFlow() {
     setStep("password"); setWho("");
   }
 
-  if (step === "checking") return <div className="w-[340px]" aria-busy="true"><span className="ph" style={{ width: 200, height: 22 }} /><span className="ph mt-4" style={{ width: 300 }} /></div>;
+  if (step === "unreachable") return <div className="w-full max-w-[340px]"><Unreachable onRetry={check} /></div>;
+  if (step === "checking") return (
+    <div className="w-full max-w-[340px]" aria-busy="true">
+      <span className="ph" style={{ width: 120, height: 22 }} />
+      <span className="ph mt-6" style={{ width: 80 }} /><span className="ph mt-2" style={{ width: "100%", height: 36 }} />
+      <span className="ph mt-4" style={{ width: 80 }} /><span className="ph mt-2" style={{ width: "100%", height: 36 }} />
+      <div className="mt-4"><WakingNote show={slow} /></div>
+    </div>
+  );
 
   return (
     <div className="w-full max-w-[340px]">
@@ -106,7 +123,9 @@ export function LoginFlow() {
           <div className="field"><label htmlFor="pw">Password</label><input id="pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></div>
           {error && <p className="late mb-3" role="alert">{error}</p>}
           <button className="btn btn-p w-full justify-center" style={{ height: 36 }} disabled={busy || !email || !password}>{busy ? "Checking" : "Sign in"}</button>
+          <div className="mt-3"><WakingNote show={slow} /></div>
           <p className="soft text-sm mt-4">Five wrong tries lock the account for 10 minutes.</p>
+          {reviewerMode && <p className="soft text-sm mt-2">This demo runs on free hosting, so the first load can take a few seconds.</p>}
         </form>
       )}
       {step === "register" && (

@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { withDb } from "@/lib/gate";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
@@ -13,7 +14,7 @@ export const runtime = "nodejs";
 const Body = z.object({ label: z.string().trim().min(1).max(40), code: z.string().max(100).optional().default(""), publicKeyJwk: z.unknown() });
 
 /** Registers this browser's public key. The request is signed with the new private key to prove the browser holds it. */
-export async function POST(req: NextRequest) {
+export const POST = withDb(async (req: NextRequest) => {
   const sql = db();
   const ip = clientIp(req.headers, env.onVercel());
   const s = await loadSession(req);
@@ -42,4 +43,4 @@ export async function POST(req: NextRequest) {
   const network = reviewer ? await addReviewerNetwork(sql, ip, s.user_id) : null;
   const entry = await appendLog({ actorId: s.user_id, actorRole: s.role, deviceId: d.id, ip, action: "register_device", outcome: "allowed", detail: { label: parsed.data.label, network, status: d.status } }, sql);
   return reply(200, { device: { id: d.id, label: parsed.data.label, status: d.status }, network, entry, serverTime: Date.now() });
-}
+});

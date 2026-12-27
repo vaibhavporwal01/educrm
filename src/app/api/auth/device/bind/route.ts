@@ -1,4 +1,5 @@
 import type { NextRequest } from "next/server";
+import { withDb } from "@/lib/gate";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
@@ -12,7 +13,7 @@ export const runtime = "nodejs";
 const Body = z.object({ deviceId: z.string().regex(UUID_RE) });
 
 /** Links this session to a browser that registered earlier, after checking it still holds the key. */
-export async function POST(req: NextRequest) {
+export const POST = withDb(async (req: NextRequest) => {
   const sql = db();
   const ip = clientIp(req.headers, env.onVercel());
   const s = await loadSession(req);
@@ -31,4 +32,4 @@ export async function POST(req: NextRequest) {
   if (d.status === "revoked") return reply(401, { error: "device_revoked", message: "A manager revoked this browser. Register it again." });
   await sql`update sessions set device_id = ${d.id} where id_hash = ${s.id_hash}`;
   return reply(200, { device: { id: d.id, label: d.label, status: d.status }, serverTime: Date.now() });
-}
+});

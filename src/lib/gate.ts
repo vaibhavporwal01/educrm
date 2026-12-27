@@ -1,7 +1,7 @@
 import "server-only";
 import { NextResponse, type NextRequest } from "next/server";
 import type postgres from "postgres";
-import { db } from "./db";
+import { DbWaking, ensureDb, isConnectError } from "./db";
 import { env } from "./env";
 import { appendLog } from "./audit";
 import { clientIp, ipInCidr } from "./net";
@@ -73,6 +73,26 @@ function json(status: number, body: Record<string, unknown>) {
   return NextResponse.json(body, { status, headers: NO_STORE });
 }
 
+/** The database didn't answer after retries. Nothing was written. */
+export function waking(e?: unknown) {
+  if (e && !(e instanceof DbWaking) && !isConnectError(e)) throw e;
+  return json(503, { error: "waking", message: "Waking up the demo database. Try again in a few seconds." });
+}
+
+/** For routes outside the office gate: wait for the database, answer 503 waking if it never comes. */
+export function withDb<A extends unknown[]>(fn: (...args: A) => Promise<Response>) {
+  return async (...args: A): Promise<Response> => {
+    try {
+      await ensureDb(1);
+      return await fn(...args);
+    } catch (e) {
+      if (e instanceof DbWaking || isConnectError(e)) return waking(e);
+      console.error("route failed", e instanceof Error ? e.message : "unknown");
+      return json(500, { error: "server_error", message: "Something went wrong on the server. Try again." });
+    }
+  };
+}
+
 /** Marker the route test looks for. */
 export const OFFICE_GATE = Symbol.for("educrm.withOffice");
 
@@ -82,7 +102,8 @@ export const OFFICE_GATE = Symbol.for("educrm.withOffice");
  */
 export function withOffice<P = Record<string, string>>(handler: Handler<P>, opts: Options = {}) {
   const wrapped = async (req: NextRequest, routeCtx: { params: Promise<P> }) => {
-    const sql = db();
+    let sql: postgres.Sql;
+    try { sql = await ensureDb(1); } catch (e) { return waking(e); }
     const url = new URL(req.url);
     const ip = clientIp(req.headers, env.onVercel());
     const action = opts.action ?? `${req.method} ${url.pathname}`;
@@ -175,6 +196,7 @@ export function withOffice<P = Record<string, string>>(handler: Handler<P>, opts
       return json(result.status ?? 200, entry ? { ...result.body, entry } : result.body);
     } catch (e) {
       if (e instanceof Refusal) return await deny(e.code, e.log, e.extra);
+      if (e instanceof DbWaking || isConnectError(e)) return waking(e);
       console.error("office route failed", action, e instanceof Error ? e.message : "unknown");
       return json(500, { error: "server_error", message: "Something went wrong on the server. Try again." });
     }
