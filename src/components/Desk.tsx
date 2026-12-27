@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Lock, Phone, Video, PanelRight, PhoneOff } from "lucide-react";
+import { ArrowLeft, Lock, Phone, Video, PanelRight, PhoneOff, PenLine } from "lucide-react";
 import { officeFetch } from "@/lib/client/device";
 import { useSlow, WakingNote } from "@/lib/client/wake";
 import { useOffice } from "./OfficeShell";
@@ -184,6 +184,7 @@ function Body({ text }: { text: string }) {
 function evTitle(e: Ev, studentFirst: string): React.ReactNode {
   const ch = CHANNEL_LABEL[e.channel] ?? e.channel;
   const dur = typeof e.meta.duration_sec === "number" ? Math.max(1, Math.round((e.meta.duration_sec as number) / 60)) : null;
+  if (e.meta.event === "consent_withdrawn") return <>Contact stopped <span>by {studentFirst}, from the access receipt</span></>;
   if (e.channel === "note") return <>Internal note <span>by {e.author ?? "staff"}, not sent to the student</span></>;
   if ((e.channel === "call" || e.channel === "video") && e.meta.missed) return <>Missed {e.channel === "video" ? "video call" : "call"} <span>from {studentFirst}</span></>;
   if ((e.channel === "call" || e.channel === "video") && e.meta.outcome && e.meta.outcome !== "Connected") return <>{ch} <span>{String(e.meta.outcome).toLowerCase()}{e.author ? `, by ${e.author}` : ""}</span></>;
@@ -248,7 +249,8 @@ function Timeline({ rec, fresh, me, now, onBack, onDetails, onChanged, onCall }:
                   <div>
                     <h3>{evTitle(e, first)}</h3>
                     {e.body && !e.meta.missed && <Body text={e.body} />}
-                    {typeof e.meta.held_until === "string" && new Date(e.meta.held_until).getTime() > now && <p className="due text-sm">Held for quiet hours. Sends at {fmtTime12(new Date(e.meta.held_until))}, {dayLabel(new Date(e.meta.held_until)).toLowerCase()}.</p>}
+                    {!!e.meta.cancelled && <p className="soft text-sm">Cancelled: the student stopped all contact before it was sent.</p>}
+                    {typeof e.meta.held_until === "string" && !e.meta.cancelled && new Date(e.meta.held_until).getTime() > now && <p className="due text-sm">Held for quiet hours. Sends at {fmtTime12(new Date(e.meta.held_until))}, {dayLabel(new Date(e.meta.held_until)).toLowerCase()}.</p>}
                     {typeof e.meta.note === "string" && <p className="soft text-sm">{e.meta.note}</p>}
                     {!!e.meta.shared_number && <SharedNumber ev={e} sharedWith={rec.sharedWith} onMoved={onChanged} />}
                     {!!e.meta.possible_duplicate && <p className="due text-sm">Possible duplicate. The phone and email match two records. Your lead has been told.</p>}
@@ -349,7 +351,9 @@ function Composer({ rec, onSent }: { rec: Record_; onSent: () => void }) {
   const [templateId, setTemplateId] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ text: string; bad: boolean } | null>(null);
-  useEffect(() => { setText(""); setTemplateId(""); setMsg(null); }, [s.id]);
+  const [ai, setAi] = useState<Assist | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  useEffect(() => { setText(""); setTemplateId(""); setMsg(null); setAi(null); }, [s.id]);
   useEffect(() => { setTemplateId(""); setMsg(null); }, [ch]);
 
   const templateOnly = ch === "sms" || (ch === "whatsapp" && !rec.rules.whatsappOpen);
@@ -358,6 +362,16 @@ function Composer({ rec, onSent }: { rec: Record_; onSent: () => void }) {
   const blocked = !templateOnly && containsContact(text);
   const held = rec.rules.quiet && !rec.rules.recentInbound && !rec.rules.reviewerMode;
   const canSend = rec.rules.consent && !busy && !blocked && (templateOnly ? !!templateId : !!text.trim());
+
+  async function draft() {
+    setAiBusy(true); setMsg(null);
+    try {
+      const r = await officeFetch<Assist>(`/api/office/students/${s.id}/assist`, { method: "POST", body: {} });
+      if (!r.ok) { setMsg({ text: r.data.message ?? "Couldn't draft a reply. Try again.", bad: true }); return; }
+      setAi(r.data);
+      if (r.data.draft && !templateOnly) setText(r.data.draft);
+    } finally { setAiBusy(false); }
+  }
 
   async function send() {
     setBusy(true); setMsg(null);
@@ -380,6 +394,7 @@ function Composer({ rec, onSent }: { rec: Record_; onSent: () => void }) {
       <div className="chs" role="group" aria-label="Reply channel">
         {(["whatsapp", "sms", "email", "webchat"] as const).map((c) => <button key={c} aria-pressed={ch === c} onClick={() => setCh(c)}>{CHANNEL_LABEL[c]}</button>)}
       </div>
+      {ai && <AssistPanel ai={ai} templateOnly={templateOnly} onClose={() => setAi(null)} />}
       {templateOnly ? (
         <div>
           <p className="due text-sm mb-1">{ch === "sms" ? "SMS uses registered templates only, as Indian telecom rules require." : "24 hours have passed. Pick a template."}</p>
@@ -404,7 +419,8 @@ function Composer({ rec, onSent }: { rec: Record_; onSent: () => void }) {
       {blocked && <p className="late text-sm mt-1" role="alert">{OUTBOUND_BLOCK_MESSAGE}</p>}
       {msg && <p className={(msg.bad ? "late" : "soft") + " text-sm mt-1"} role="status">{msg.text}</p>}
       <div className="act">
-        <span className="soft text-sm">{rec.rules.quiet && rec.rules.reviewerMode && !rec.rules.recentInbound ? "Quiet hours (9 PM to 9 AM). Allowed in reviewer mode." : "Sent through the gateway. Simulated provider."}</span>
+        <button className="btn" onClick={draft} disabled={aiBusy}><PenLine className="ico" aria-hidden />{aiBusy ? "Drafting" : "Draft reply"}</button>
+        <span className="soft text-sm">{ai?.draft && !templateOnly ? "Drafted from this timeline. Check before sending." : rec.rules.quiet && rec.rules.reviewerMode && !rec.rules.recentInbound ? "Quiet hours (9 PM to 9 AM). Allowed in reviewer mode." : "Sent through the gateway. Simulated provider."}</span>
         <button className="btn btn-p" disabled={!canSend} onClick={send}>{held ? "Send at 9:00 AM" : `Send on ${CHANNEL_LABEL[ch]}`}</button>
       </div>
     </div>
@@ -412,6 +428,31 @@ function Composer({ rec, onSent }: { rec: Record_; onSent: () => void }) {
 }
 
 const first = (n: string) => n.split(" ")[0];
+
+type Assist = { summary: string; nextStep: string; draft: string; source: "ai" | "cache" | "rules"; reason: string | null };
+const RULES_WHY: Record<string, string> = {
+  no_key: "the AI isn't set up here", daily_cap: "today's AI limit is used up", error: "the AI didn't answer in time",
+  unsafe_output: "the AI's draft had contact details in it", no_messages: "there is nothing to summarise yet",
+};
+
+function AssistPanel({ ai, templateOnly, onClose }: { ai: Assist; templateOnly: boolean; onClose: () => void }) {
+  return (
+    <div className="mb-2 px-3 py-2 text-sm" style={{ background: "var(--color-wash)", border: "1px solid var(--color-line)", borderRadius: 4 }} role="status">
+      <div className="flex gap-2 items-start">
+        <div className="flex-1 min-w-0">
+          <p><b className="font-medium">Summary:</b> {ai.summary}</p>
+          <p className="mt-0.5"><b className="font-medium">Next step:</b> {ai.nextStep}</p>
+          {templateOnly && ai.draft && <p className="mt-0.5"><b className="font-medium">Draft reply:</b> {ai.draft}</p>}
+          <p className="soft mt-1">
+            {ai.source === "rules" ? `Written by simple rules because ${RULES_WHY[ai.reason ?? ""] ?? "the AI wasn't used"}.` : "Written by AI from this timeline, with names and numbers removed first."}
+            {" "}Check it before you use it{templateOnly && ai.draft ? ". This channel needs a template, so copy what helps" : ""}.
+          </p>
+        </div>
+        <button className="soft underline" onClick={onClose}>Hide</button>
+      </div>
+    </div>
+  );
+}
 
 function Details({ rec }: { rec: Record_ }) {
   const s = rec.student;
