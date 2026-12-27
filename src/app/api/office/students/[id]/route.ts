@@ -3,6 +3,9 @@ import { env } from "@/lib/env";
 import { studentScope, UUID_RE } from "@/lib/scope";
 import { replyDueAt } from "@/lib/time";
 import { firstName, ROLE_LABEL } from "@/lib/present";
+import { mapTimeline, timelineRows } from "@/lib/timeline";
+import { fillTemplate, rulesFor } from "@/lib/gateway/send";
+import { openCallFor, publicCall } from "@/lib/calls";
 
 export const runtime = "nodejs";
 
@@ -40,9 +43,15 @@ export const GET = withOffice<{ id: string }>(async (ctx, { id }) => {
 
   const contacts = await sql<{ id: string; kind: string; label: string; masked: string; bad: boolean }[]>`
     select id, kind, label, masked, bad from contact_points where student_id = ${id} order by kind desc, created_at`;
-  const timeline = await sql<{ id: string; channel: string; direction: string; body_redacted: string; meta: Record<string, unknown>; created_at: Date; author: string | null }[]>`
-    select i.id, i.channel, i.direction, i.body_redacted, i.meta, i.created_at, u.name as author
-    from interactions i left join users u on u.id = i.author_user_id where i.student_id = ${id} order by i.created_at asc limit 300`;
+  const timeline = await timelineRows(sql, id);
+  const rules = await rulesFor(sql, id, env.reviewerMode());
+  const templates = await sql<{ id: string; name: string; channel: string; language: string; body: string }[]>`select id, name, channel, language, body from templates order by channel, name, language`;
+  const call = await openCallFor(sql, id, user.id);
+  // Other students in this person's view who share a phone with this one (families). Names only.
+  const sharedWith = await sql<{ id: string; name: string }[]>`
+    select distinct s2.id, s2.name from contact_points c1 join contact_points c2 on c2.value_hash = c1.value_hash and c2.student_id <> c1.student_id
+    join students s2 on s2.id = c2.student_id
+    where c1.student_id = ${id} and c1.kind = 'phone' and ${studentScope(sql, user, "s2")} limit 5`;
   const followUps = await sql<{ id: string; due_at: Date; what: string; channel: string; done_at: Date | null }[]>`
     select id, due_at, what, channel, done_at from follow_ups where student_id = ${id} and done_at is null order by due_at limit 10`;
   const documents = await sql<{ name: string; status: string }[]>`select name, status from documents where student_id = ${id} order by name`;
@@ -52,8 +61,6 @@ export const GET = withOffice<{ id: string }>(async (ctx, { id }) => {
   const [view] = await sql<{ id: string }[]>`
     insert into record_views (user_id, session_hash, student_id, expires_at) values (${user.id}, ${ctx.session.id_hash}, ${id}, now() + interval '15 minutes') returning id`;
 
-  // Only known, safe meta fields leave the server.
-  const META_KEYS = ["missed", "duration_sec", "outcome", "with", "where", "subject", "simulated"];
   return {
     body: {
       viewId: view.id,
@@ -65,11 +72,11 @@ export const GET = withOffice<{ id: string }>(async (ctx, { id }) => {
         replyDueAt: s.waiting_since ? replyDueAt(s.waiting_since, env.reviewerMode()) : null, createdAt: s.created_at,
       },
       contacts: contacts.map((c) => ({ id: c.id, kind: c.kind, label: c.label, masked: c.masked, bad: c.bad })),
-      timeline: timeline.map((t) => ({
-        id: t.id, channel: t.channel, direction: t.direction, body: t.body_redacted, at: t.created_at,
-        author: t.author ? firstName(t.author) : null,
-        meta: Object.fromEntries(Object.entries(t.meta ?? {}).filter(([k]) => META_KEYS.includes(k))),
-      })),
+      timeline: mapTimeline(timeline),
+      rules: { whatsappOpen: rules.whatsappOpen, quiet: rules.quiet, recentInbound: rules.recentInbound, reviewerMode: rules.reviewerMode, consent: rules.consent },
+      templates: templates.map((t) => ({ id: t.id, name: t.name, channel: t.channel, language: t.language, preview: fillTemplate(t.body, s) })),
+      call: call ? publicCall(call) : null,
+      sharedWith,
       followUps, documents,
       openedBy: [
         { who: `${firstName(user.name)}, ${ROLE_LABEL[user.role]}`, at: new Date() },

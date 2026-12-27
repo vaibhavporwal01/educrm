@@ -56,6 +56,8 @@ export const GET = withOffice(async (ctx) => {
     return { studentId: r.id, name: r.name, kind: "new", dueAt: r.created_at.toISOString(), reason };
   });
   items.sort((a, b) => ORDER[a.kind] - ORDER[b.kind] || (a.dueAt ?? "").localeCompare(b.dueAt ?? ""));
-  const shown = items.slice(0, 25);
-  return { body: { items: shown, total: items.length, serverTime: now }, log: { action: "load_queue", detail: { count: shown.length } } };
+  const shown = items.slice(0, 100);
+  // The first load is recorded with a count. Background polls (?poll=1) are not, so the register isn't flooded.
+  const poll = ctx.url.searchParams.get("poll") === "1";
+  return { body: { items: shown, total: items.length, serverTime: now }, log: poll ? null : { action: "load_queue", detail: { count: shown.length } } };
 });
