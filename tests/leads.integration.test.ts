@@ -65,6 +65,8 @@ describe.skipIf(!hasDb)("leads screens against the database", () => {
 
   beforeAll(async () => {
     sql = postgres(process.env.DATABASE_URL!, { prepare: false, max: 2, onnotice: () => {} });
+    // Every test signs in from 127.0.0.1. Reset the per-network sign-in counter so this suite doesn't use up the next one's budget.
+    await sql`delete from rate_events where key like 'login-ip:%'`;
     [priya, rahul, arjun, kavita, sunil] = await Promise.all(["priya", "rahul", "arjun", "kavita", "sunil"].map((n) => login(`${n}@example.com`)));
     const users = await sql<{ id: string; email: string }[]>`select id, email from users`;
     ids = Object.fromEntries(users.map((u) => [u.email.split("@")[0], u.id]));
@@ -240,6 +242,7 @@ describe.skipIf(!hasDb)("leads screens against the database", () => {
   afterAll(async () => {
     const extra = await sql`select id from students where name like 'Test %' and id = any(${touched})`;
     if (extra.length) await sql`delete from students where id = any(${extra.map((e) => e.id)})`;
+    await sql`delete from rate_events where key like 'login-ip:%'`;
     await sql.end();
   });
 });
