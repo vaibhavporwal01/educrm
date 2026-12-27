@@ -108,7 +108,7 @@ npm run migrate
 npm run seed
 ```
 
-The seed writes 490 synthetic students, the staff accounts and about 3,500 messages. It takes up to a minute.
+The seed writes 480 synthetic students, the staff accounts and about 3,500 messages. It takes up to a minute.
 
 **7. Start the app**
 
