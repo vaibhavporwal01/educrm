@@ -16,10 +16,10 @@ type NavItem = { href: string; label: string; icon: React.ComponentType<{ classN
 const NAV: NavItem[] = [
   { href: "/desk", label: "My desk", icon: Inbox, roles: ["counsellor", "lead", "manager"], ready: true },
   { href: "/students", label: "Students", icon: Users, roles: ["counsellor", "lead", "manager"], ready: true },
-  { href: "/pipeline", label: "Pipeline", icon: Columns3, roles: ["counsellor", "lead", "manager"], ready: false },
+  { href: "/pipeline", label: "Pipeline", icon: Columns3, roles: ["counsellor", "lead", "manager"], ready: true },
   { href: "/follow-ups", label: "Follow-ups", icon: ListChecks, roles: ["counsellor", "lead"], ready: false },
   { href: "/walk-in", label: "Walk-in", icon: DoorOpen, roles: ["counsellor", "lead", "manager"], ready: true },
-  { href: "/team", label: "Team", icon: UsersRound, roles: ["lead"], ready: false },
+  { href: "/team", label: "Team", icon: UsersRound, roles: ["lead"], ready: true },
   { href: "/overview", label: "Overview", icon: LayoutDashboard, roles: ["manager"], ready: false },
   { href: "/analytics", label: "Analytics", icon: ChartNoAxesColumn, roles: ["lead", "manager"], ready: false },
   { href: "/register", label: "Access register", icon: BookCheck, roles: ["counsellor", "lead", "manager"], ready: false },

@@ -1,0 +1,205 @@
+// Pipeline, team, overview, register and analytics routes against the seeded database. Skipped without a database.
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import postgres from "postgres";
+import { b64url, ECDSA, ECDSA_SIGN, signedText } from "@/lib/sig";
+
+const hasDb = !!process.env.DATABASE_URL && !!process.env.DEMO_PASSWORD;
+const BASE = "http://localhost:3000";
+
+process.env.REVIEWER_MODE = "true";
+process.env.REVIEWER_CODE ||= "test-reviewer-code";
+
+type Agent = { cookie: string; deviceId: string; key: CryptoKey; userId: string };
+
+// Only route files that exist are picked up, keyed by their path under /api/office.
+const MODS = Object.fromEntries(Object.entries(import.meta.glob("../src/app/api/office/**/route.ts"))
+  .map(([k, v]) => [k.replace("../src/app/api/office/", "").replace("/route.ts", ""), v as () => Promise<Record<string, unknown>>]));
+
+function req(path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
+  return new NextRequest(BASE + path, { method: init.method ?? "GET", headers: { "x-forwarded-for": "127.0.0.1", ...(init.headers ?? {}) }, body: init.body });
+}
+
+async function sigHeaders(key: CryptoKey, deviceId: string, method: string, path: string, body = "") {
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(18)));
+  const ts = String(Date.now());
+  const sig = b64url(await crypto.subtle.sign(ECDSA_SIGN, key, new TextEncoder().encode(await signedText(method, path, ts, nonce, body))));
+  return { "x-device": deviceId, "x-ts": ts, "x-nonce": nonce, "x-sig": sig };
+}
+
+async function call(a: Agent, path: string, opts: { method?: string; body?: unknown } = {}) {
+  const method = opts.method ?? "GET";
+  const body = opts.body === undefined ? "" : JSON.stringify(opts.body);
+  const headers: Record<string, string> = { cookie: a.cookie, ...(body ? { "content-type": "application/json" } : {}), ...(await sigHeaders(a.key, a.deviceId, method, path, body)) };
+  const name = path.split("?")[0].replace("/api/office/", "");
+  const mod = await MODS[name]();
+  const handler = mod[method] as (r: NextRequest, c: { params: Promise<unknown> }) => Promise<Response>;
+  const res = await handler(req(path, { method, headers, body: body || undefined }), { params: Promise.resolve({}) });
+  const text = await res.text();
+  return { status: res.status, text, json: JSON.parse(text) as Record<string, any> };
+}
+
+async function login(email: string): Promise<Agent> {
+  const { POST } = await import("@/app/api/auth/login/route");
+  const res = await POST(req("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: process.env.DEMO_PASSWORD }) }));
+  expect(res.status).toBe(200);
+  const cookie = res.headers.get("set-cookie")!.split(";")[0];
+  const pair = await crypto.subtle.generateKey(ECDSA, false, ["sign", "verify"]);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  const reg = await import("@/app/api/auth/device/register/route");
+  const body = JSON.stringify({ label: "Leads test desk", code: process.env.REVIEWER_CODE, publicKeyJwk: jwk });
+  const h = await sigHeaders(pair.privateKey, "new", "POST", "/api/auth/device/register", body);
+  const r = await reg.POST(req("/api/auth/device/register", { method: "POST", headers: { cookie, "content-type": "application/json", ...h }, body }));
+  const data = await r.json();
+  expect(r.status, JSON.stringify(data)).toBe(200);
+  return { cookie, deviceId: data.device.id, key: pair.privateKey, userId: "" };
+}
+
+const PHONE_RE = /(?<![0-9])0{5}[0-9]{5}(?![0-9])|\+91|@example\.com/;
+
+describe.skipIf(!hasDb)("leads screens against the database", () => {
+  let sql: postgres.Sql;
+  let priya: Agent, rahul: Agent, arjun: Agent, kavita: Agent, sunil: Agent;
+  let ids: Record<string, string>;
+  const touched: string[] = [];
+
+  beforeAll(async () => {
+    sql = postgres(process.env.DATABASE_URL!, { prepare: false, max: 2, onnotice: () => {} });
+    [priya, rahul, arjun, kavita, sunil] = await Promise.all(["priya", "rahul", "arjun", "kavita", "sunil"].map((n) => login(`${n}@example.com`)));
+    const users = await sql<{ id: string; email: string }[]>`select id, email from users`;
+    ids = Object.fromEntries(users.map((u) => [u.email.split("@")[0], u.id]));
+    for (const [a, n] of [[priya, "priya"], [rahul, "rahul"], [arjun, "arjun"], [kavita, "kavita"], [sunil, "sunil"]] as const) a.userId = ids[n];
+  });
+
+
+  describe("pipeline", () => {
+    it("a counsellor sees only their own students, at most 25 per column, no contacts", async () => {
+      for (const stage of ["new", "contacted", "counselling", "applied", "enrolled"]) {
+        const r = await call(priya, `/api/office/pipeline?stage=${stage}`);
+        expect(r.status).toBe(200);
+        expect(r.json.cards.length).toBeLessThanOrEqual(25);
+        expect(r.text).not.toMatch(PHONE_RE);
+        const cardIds = r.json.cards.map((c: { id: string }) => c.id);
+        if (cardIds.length) {
+          const owners = await sql`select distinct owner_id from students where id = any(${cardIds})`;
+          expect(owners.map((o) => o.owner_id)).toEqual([ids.priya]);
+        }
+        const [{ n }] = await sql`select count(*)::int n from students where owner_id = ${ids.priya} and stage = ${stage}`;
+        expect(r.json.total).toBe(n);
+      }
+    });
+
+    it("refuses an unknown stage", async () => {
+      expect((await call(priya, "/api/office/pipeline?stage=lost")).status).toBe(400);
+    });
+
+    it("moving another counsellor's student is 404, and nothing changes", async () => {
+      const [s] = await sql`select id, stage from students where owner_id = ${ids.rahul} and stage = 'contacted' limit 1`;
+      const r = await call(priya, "/api/office/pipeline/move", { method: "POST", body: { studentId: s.id, to: "counselling" } });
+      expect(r.status).toBe(404);
+      const [after] = await sql`select stage from students where id = ${s.id}`;
+      expect(after.stage).toBe("contacted");
+      expect((await call(priya, `/api/office/pipeline/history?student=${s.id}`)).status).toBe(404);
+    });
+
+    it("lost needs a reason; a move is kept in history and the register", async () => {
+      const [s] = await sql`select id, stage from students where owner_id = ${ids.priya} and stage = 'contacted' and not is_demo_persona limit 1`;
+      touched.push(s.id);
+      const noReason = await call(priya, "/api/office/pipeline/move", { method: "POST", body: { studentId: s.id, to: "lost" } });
+      expect(noReason.status).toBe(400);
+      const bad = await call(priya, "/api/office/pipeline/move", { method: "POST", body: { studentId: s.id, to: "lost", reason: "Too far" } });
+      expect(bad.status).toBe(400);
+      const ok = await call(priya, "/api/office/pipeline/move", { method: "POST", body: { studentId: s.id, to: "lost", reason: "Location" } });
+      expect(ok.status).toBe(200);
+      expect(ok.json.entry).toBeGreaterThan(0);
+      const [row] = await sql`select stage, lost_reason from students where id = ${s.id}`;
+      expect(row).toMatchObject({ stage: "lost", lost_reason: "Location" });
+      const h = await call(priya, `/api/office/pipeline/history?student=${s.id}`);
+      expect(h.status).toBe(200);
+      expect(h.json.stages[0]).toMatchObject({ from: "contacted", to: "lost", reason: "Location" });
+      const back = await call(priya, "/api/office/pipeline/move", { method: "POST", body: { studentId: s.id, to: "contacted" } });
+      expect(back.status).toBe(200);
+      const [again] = await sql`select stage, lost_reason from students where id = ${s.id}`;
+      expect(again).toMatchObject({ stage: "contacted", lost_reason: null });
+    });
+
+    it("a lead can move a student in their team but not in the other team", async () => {
+      const [mine] = await sql`select id, stage from students where team_id = (select team_id from users where id = ${ids.arjun}) and stage = 'counselling' and not is_demo_persona limit 1`;
+      const [other] = await sql`select id from students where team_id = (select team_id from users where id = ${ids.kavita}) and stage = 'counselling' limit 1`;
+      expect((await call(arjun, "/api/office/pipeline/move", { method: "POST", body: { studentId: other.id, to: "applied" } })).status).toBe(404);
+      expect((await call(arjun, "/api/office/pipeline/move", { method: "POST", body: { studentId: mine.id, to: "applied" } })).status).toBe(200);
+      expect((await call(arjun, "/api/office/pipeline/move", { method: "POST", body: { studentId: mine.id, to: "counselling" } })).status).toBe(200);
+    });
+  });
+
+  describe("team", () => {
+    it("counsellors can't open the team page or assign", async () => {
+      expect((await call(priya, "/api/office/team")).status).toBe(403);
+      const [s] = await sql`select id from students where owner_id = ${ids.priya} limit 1`;
+      expect((await call(priya, "/api/office/team/reassign", { method: "POST", body: { studentId: s.id, counsellorId: ids.rahul, reason: "testing" } })).status).toBe(403);
+      expect((await call(priya, "/api/office/team/availability", { method: "POST", body: { userId: ids.rahul, availability: "on_leave" } })).status).toBe(403);
+    });
+
+    it("a lead sees only their own team, with no contacts", async () => {
+      const r = await call(arjun, "/api/office/team?team=" + (await sql`select team_id from users where id = ${ids.kavita}`)[0].team_id);
+      expect(r.status).toBe(200);
+      const [{ team_id }] = await sql`select team_id from users where id = ${ids.arjun}`;
+      expect(r.json.team.id).toBe(team_id);
+      const names = (await sql`select name from users where role = 'counsellor' and team_id = ${team_id} and active order by name`).map((u) => u.name);
+      expect(r.json.workload.map((p: { name: string }) => p.name)).toEqual(names);
+      expect(r.text).not.toMatch(PHONE_RE);
+    });
+
+    it("assigns a waiting student using the language rule, and refuses the other team's counsellor", async () => {
+      const [{ team_id }] = await sql`select team_id from users where id = ${ids.arjun}`;
+      const [s] = await sql`insert into students (name, course, language, source, stage, team_id, consent_status)
+        values ('Test Waiting Student', 'BCA', 'Marathi', 'WhatsApp', 'new', ${team_id}, 'given') returning id`;
+      touched.push(s.id);
+      const r = await call(arjun, "/api/office/team");
+      const row = r.json.unassigned.find((w: { id: string }) => w.id === s.id);
+      expect(row.suggestion.name).toBe("Nisha Rao");
+      expect(row.suggestion.reason).toMatch(/^Speaks Marathi, \d+ open students$/);
+      expect((await call(arjun, "/api/office/team/assign", { method: "POST", body: { studentId: s.id, counsellorId: ids.imran } })).status).toBe(404);
+      const ok = await call(arjun, "/api/office/team/assign", { method: "POST", body: { studentId: s.id, counsellorId: ids.nisha } });
+      expect(ok.status).toBe(200);
+      const [after] = await sql`select owner_id, assigned_reason from students where id = ${s.id}`;
+      expect(after.owner_id).toBe(ids.nisha);
+      expect((await call(arjun, "/api/office/team/assign", { method: "POST", body: { studentId: s.id, counsellorId: ids.rahul } })).status).toBe(400);
+    });
+
+    it("reassign needs a reason, moves open follow-ups and keeps the old owner in history", async () => {
+      const [s] = await sql`select s.id from students s where owner_id = ${ids.rahul} and stage = 'counselling' and not is_demo_persona limit 1`;
+      await sql`insert into follow_ups (student_id, owner_id, due_at, what, channel) values (${s.id}, ${ids.rahul}, now() + interval '1 day', 'Test follow-up', 'call')`;
+      expect((await call(arjun, "/api/office/team/reassign", { method: "POST", body: { studentId: s.id, counsellorId: ids.nisha, reason: "" } })).status).toBe(400);
+      const r = await call(arjun, "/api/office/team/reassign", { method: "POST", body: { studentId: s.id, counsellorId: ids.nisha, reason: "Rahul is on leave" } });
+      expect(r.status).toBe(200);
+      expect(r.json.followUpsMoved).toBeGreaterThanOrEqual(1);
+      const open = await sql`select owner_id from follow_ups where student_id = ${s.id} and done_at is null`;
+      expect(open.every((f) => f.owner_id === ids.nisha)).toBe(true);
+      const [h] = await sql`select from_user, to_user, reason from assignment_history where student_id = ${s.id} order by at desc limit 1`;
+      expect(h).toMatchObject({ from_user: ids.rahul, to_user: ids.nisha, reason: "Rahul is on leave" });
+      // Put it back so the seed story stays the same.
+      expect((await call(arjun, "/api/office/team/reassign", { method: "POST", body: { studentId: s.id, counsellorId: ids.rahul, reason: "Back from leave" } })).status).toBe(200);
+      await sql`delete from follow_ups where student_id = ${s.id} and what = 'Test follow-up'`;
+    });
+
+    it("nobody on leave gets students", async () => {
+      expect((await call(arjun, "/api/office/team/availability", { method: "POST", body: { userId: ids.nisha, availability: "on_leave" } })).status).toBe(200);
+      try {
+        const [s] = await sql`select id from students where owner_id = ${ids.rahul} and stage = 'contacted' limit 1`;
+        const r = await call(arjun, "/api/office/team/reassign", { method: "POST", body: { studentId: s.id, counsellorId: ids.nisha, reason: "Testing leave" } });
+        expect(r.status).toBe(400);
+        expect(r.json.message).toMatch(/on leave/);
+        expect((await call(arjun, "/api/office/team/availability", { method: "POST", body: { userId: ids.imran, availability: "on_break" } })).status).toBe(404);
+      } finally {
+        await sql`update users set availability = 'available' where id = ${ids.nisha}`;
+      }
+    });
+  });
+
+  afterAll(async () => {
+    const extra = await sql`select id from students where name like 'Test %' and id = any(${touched})`;
+    if (extra.length) await sql`delete from students where id = any(${extra.map((e) => e.id)})`;
+    await sql.end();
+  });
+});
