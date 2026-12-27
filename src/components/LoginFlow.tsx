@@ -1,0 +1,141 @@
+"use client";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { createDeviceKey, forgetDevice, keyFetch, loadDevice, saveDeviceId, setServerTime } from "@/lib/client/device";
+
+type Step = "checking" | "password" | "register" | "pending";
+
+const REASONS: Record<string, string> = {
+  not_signed_in: "Your session ended. Sign in again.",
+  no_device_proof: "This browser needs to be registered before student data can open.",
+  device_revoked: "A manager revoked this browser. Register it again.",
+  device_pending: "This browser is waiting for a manager to approve it.",
+};
+
+export function LoginFlow() {
+  const router = useRouter();
+  const [step, setStep] = useState<Step>("checking");
+  const [who, setWho] = useState("");
+  const [reviewerMode, setReviewerMode] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [label, setLabel] = useState("Desk 1");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  // After a password check, link this browser's key to the session, or ask to register.
+  async function afterSignIn(name: string) {
+    setWho(name);
+    const d = await loadDevice();
+    if (d?.deviceId) {
+      const r = await keyFetch("/api/auth/device/bind", d.privateKey, d.deviceId, { deviceId: d.deviceId });
+      if (r.ok && r.data.device?.status === "active") { router.replace("/desk"); return; }
+      if (r.ok && r.data.device?.status === "pending") { setStep("pending"); return; }
+      await forgetDevice();
+    }
+    setStep("register");
+  }
+
+  useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get("reason");
+    if (reason && REASONS[reason]) setNote(REASONS[reason]);
+    (async () => {
+      const r = await fetch("/api/auth/me", { cache: "no-store" });
+      const data = await r.json().catch(() => ({}));
+      setReviewerMode(!!data.reviewerMode);
+      if (data.serverTime) setServerTime(data.serverTime);
+      if (r.ok && data.user) {
+        if (data.device?.status === "active" && reason !== "no_device_proof" && reason !== "device_revoked") { await afterSignIn(data.user.name); return; }
+        if (data.device?.status === "pending") { setWho(data.user.name); setStep("pending"); return; }
+        await afterSignIn(data.user.name);
+        return;
+      }
+      setStep("password");
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function signIn(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      const r = await fetch("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) { setError(data.message ?? "Sign-in failed. Try again."); return; }
+      setServerTime(data.serverTime);
+      setReviewerMode(!!data.reviewerMode);
+      setPassword("");
+      await afterSignIn(data.user.name);
+    } finally { setBusy(false); }
+  }
+
+  async function register(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      let d = await loadDevice();
+      if (!d || d.deviceId) d = await createDeviceKey();
+      const r = await keyFetch("/api/auth/device/register", d.privateKey, "new", { label, code, publicKeyJwk: d.publicJwk });
+      if (!r.ok) { setError(r.data.message ?? "Registration failed. Try again."); return; }
+      await saveDeviceId(r.data.device.id);
+      if (r.data.serverTime) setServerTime(r.data.serverTime);
+      if (r.data.device.status === "pending") { setStep("pending"); return; }
+      router.replace("/desk");
+    } catch {
+      setError("This browser can't create a secure key. Use a current version of Chrome, Edge, Firefox or Safari.");
+    } finally { setBusy(false); }
+  }
+
+  async function signOut() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setStep("password"); setWho("");
+  }
+
+  if (step === "checking") return <div className="w-[340px]" aria-busy="true"><span className="ph" style={{ width: 200, height: 22 }} /><span className="ph mt-4" style={{ width: 300 }} /></div>;
+
+  return (
+    <div className="w-full max-w-[340px]">
+      {note && step !== "pending" && <p className="mb-4 soft" role="status">{note}</p>}
+      {step === "password" && (
+        <form onSubmit={signIn} noValidate>
+          <h1 className="text-[22px] mb-1">Sign in</h1>
+          <p className="soft mb-6">Use your work email and password.</p>
+          <div className="field"><label htmlFor="email">Work email</label><input id="email" className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
+          <div className="field"><label htmlFor="pw">Password</label><input id="pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></div>
+          {error && <p className="late mb-3" role="alert">{error}</p>}
+          <button className="btn btn-p w-full justify-center" style={{ height: 36 }} disabled={busy || !email || !password}>{busy ? "Checking" : "Sign in"}</button>
+          <p className="soft text-sm mt-4">Five wrong tries lock the account for 10 minutes.</p>
+        </form>
+      )}
+      {step === "register" && (
+        <form onSubmit={register} noValidate>
+          <h1 className="text-[22px] mb-1">Register this browser</h1>
+          <p className="soft mb-6">Signed in as {who}. This browser isn&apos;t registered yet.</p>
+          {reviewerMode && (
+            <div className="field">
+              <label htmlFor="code">Office code</label>
+              <input id="code" className="input" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" required />
+              <p className="soft text-sm mt-1">Your team lead has it. Reviewers: use the code from the submission form.</p>
+            </div>
+          )}
+          <div className="field"><label htmlFor="label">Name this device</label><input id="label" className="input" value={label} maxLength={40} onChange={(e) => setLabel(e.target.value)} required /></div>
+          {error && <p className="late mb-3" role="alert">{error}</p>}
+          <button className="btn btn-p w-full justify-center" style={{ height: 36 }} disabled={busy || !label || (reviewerMode && !code)}>{busy ? "Registering" : reviewerMode ? "Register and open my desk" : "Ask a manager to approve"}</button>
+          <p className="soft text-sm mt-4">A key is created inside this browser and can&apos;t be copied out. A stolen password won&apos;t work on another device.</p>
+          {reviewerMode && <p className="soft text-sm mt-2">Registering also adds your current network as &quot;Reviewer network&quot; until 29 Dec 2026, 00:00 IST. Simulated for reviewers.</p>}
+          <button type="button" className="soft text-sm mt-4 underline" onClick={signOut}>Sign out</button>
+        </form>
+      )}
+      {step === "pending" && (
+        <div>
+          <h1 className="text-[22px] mb-1">Waiting for approval</h1>
+          <p className="soft mb-6">Signed in as {who}. A manager needs to approve this browser and the office network before student data opens here.</p>
+          <button className="btn" onClick={() => location.reload()}>Check again</button>{" "}
+          <button className="btn" onClick={signOut}>Sign out</button>
+        </div>
+      )}
+    </div>
+  );
+}

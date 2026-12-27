@@ -7,7 +7,7 @@ const toLatin = (s: string) => s.replace(DEV_DIGITS, (c) => String(c.charCodeAt(
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 // A run that starts with + ( or a digit, allows spaces, dots, dashes and brackets, and ends with a digit.
-const RUN = /\+?\(?\d[\d\s().\-]{6,24}\d/g;
+const RUN = /\(?\+?\(?\d[\d\s().\-]{6,24}\d/g;
 const MONEY_BEFORE = /(₹|rs\.?|inr|rupees?)\s*$/i;
 const MONEY_AFTER = /^\s*(\/-|rupees?|rs\b|inr\b|lakh|lac|crore)/i;
 
@@ -31,7 +31,7 @@ function findHits(original: string): Hit[] {
     if (MONEY_BEFORE.test(text.slice(Math.max(0, start - 8), start))) continue;
     if (MONEY_AFTER.test(text.slice(end, end + 8))) continue;
     // Dates and amounts with group separators like 1,25,000 never reach here: commas are not allowed in a run.
-    hits.push({ start, end, kind: "phone", value: digits.length === 10 ? digits : "+" + digits });
+    hits.push({ start, end, kind: "phone", value: (/^\(?\+/.test(raw) ? "+" : "") + digits });
   }
   return hits.sort((a, b) => a.start - b.start);
 }

@@ -1,0 +1,233 @@
+// Runs the real route handlers against the database in DATABASE_URL (seeded). Skipped when there is no database.
+import { beforeAll, describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import postgres from "postgres";
+import { b64url, ECDSA, ECDSA_SIGN, signedText } from "@/lib/sig";
+import { decryptContactForGateway } from "@/lib/contacts";
+
+const hasDb = !!process.env.DATABASE_URL && !!process.env.DEMO_PASSWORD;
+const BASE = "http://localhost:3000";
+const OFFICE_IP = "127.0.0.1";
+
+process.env.REVIEWER_MODE = "true";
+process.env.REVIEWER_CODE ||= "test-reviewer-code";
+
+type Agent = { cookie: string; deviceId: string; key: CryptoKey; jwk: JsonWebKey };
+
+function req(path: string, init: { method?: string; headers?: Record<string, string>; body?: string; ip?: string } = {}) {
+  return new NextRequest(BASE + path, {
+    method: init.method ?? "GET",
+    headers: { "x-forwarded-for": init.ip ?? OFFICE_IP, ...(init.headers ?? {}) },
+    body: init.body,
+  });
+}
+
+async function sigHeaders(key: CryptoKey, deviceId: string, method: string, path: string, body = "", ts = Date.now()) {
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(18)));
+  const text = await signedText(method, path, String(ts), nonce, body);
+  const sig = b64url(await crypto.subtle.sign(ECDSA_SIGN, key, new TextEncoder().encode(text)));
+  return { "x-device": deviceId, "x-ts": String(ts), "x-nonce": nonce, "x-sig": sig };
+}
+
+async function route(path: string) {
+  // Map a URL path to its route module and params.
+  const m = path.match(/^\/api\/office\/students\/([^/?]+)/);
+  if (m) return { mod: await import("@/app/api/office/students/[id]/route"), params: { id: m[1] } };
+  const name = path.split("?")[0].replace("/api/office/", "");
+  const mods: Record<string, () => Promise<Record<string, unknown>>> = {
+    queue: () => import("@/app/api/office/queue/route"),
+    students: () => import("@/app/api/office/students/route"),
+    meta: () => import("@/app/api/office/meta/route"),
+    presence: () => import("@/app/api/office/presence/route"),
+  };
+  return { mod: await mods[name](), params: {} };
+}
+
+async function call(a: Agent | null, path: string, opts: { method?: string; body?: unknown; ip?: string; headers?: Record<string, string>; sign?: boolean } = {}) {
+  const method = opts.method ?? "GET";
+  const body = opts.body === undefined ? "" : JSON.stringify(opts.body);
+  const headers: Record<string, string> = { ...(a ? { cookie: a.cookie } : {}), ...(body ? { "content-type": "application/json" } : {}) };
+  if (a && opts.sign !== false) Object.assign(headers, await sigHeaders(a.key, a.deviceId, method, path, body));
+  Object.assign(headers, opts.headers ?? {});
+  const { mod, params } = await route(path);
+  const handler = mod[method] as (r: NextRequest, c: { params: Promise<unknown> }) => Promise<Response>;
+  const res = await handler(req(path, { method, headers, body: body || undefined, ip: opts.ip }), { params: Promise.resolve(params) });
+  const text = await res.text();
+  return { status: res.status, text, json: JSON.parse(text) as Record<string, any>, headers: res.headers };
+}
+
+async function login(email: string): Promise<Agent> {
+  const { POST } = await import("@/app/api/auth/login/route");
+  const res = await POST(req("/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password: process.env.DEMO_PASSWORD }) }));
+  expect(res.status).toBe(200);
+  const cookie = res.headers.get("set-cookie")!.split(";")[0];
+  const pair = await crypto.subtle.generateKey(ECDSA, false, ["sign", "verify"]);
+  const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  const reg = await import("@/app/api/auth/device/register/route");
+  const body = JSON.stringify({ label: "Test desk", code: process.env.REVIEWER_CODE, publicKeyJwk: jwk });
+  const h = await sigHeaders(pair.privateKey, "new", "POST", "/api/auth/device/register", body);
+  const r = await reg.POST(req("/api/auth/device/register", { method: "POST", headers: { cookie, "content-type": "application/json", ...h }, body }));
+  const data = await r.json();
+  expect(r.status, JSON.stringify(data)).toBe(200);
+  return { cookie, deviceId: data.device.id, key: pair.privateKey, jwk };
+}
+
+describe.skipIf(!hasDb)("office gate against the database", () => {
+  let priya: Agent;
+  let sunil: Agent;
+  let sql: postgres.Sql;
+  let aaravId: string;
+  let otherStudent: string;
+
+  beforeAll(async () => {
+    sql = postgres(process.env.DATABASE_URL!, { prepare: false, max: 1 });
+    priya = await login("priya@example.com");
+    sunil = await login("sunil@example.com");
+    aaravId = (await sql<{ id: string }[]>`select id from students where name = 'Aarav Sethi'`)[0].id;
+    otherStudent = (await sql<{ id: string }[]>`select s.id from students s join users u on u.id = s.owner_id where u.email = 'imran@example.com' limit 1`)[0].id;
+  });
+
+  it("opens the desk with a signed request from the office", async () => {
+    const r = await call(priya, "/api/office/presence");
+    expect(r.status).toBe(200);
+    expect(r.headers.get("cache-control")).toBe("no-store");
+    expect(r.json.network).toBe("Local development");
+  });
+
+  it("refuses a stolen cookie with no device key: 401 no_device_proof with a register entry", async () => {
+    const r = await call(priya, "/api/office/queue", { sign: false });
+    expect(r.status).toBe(401);
+    expect(r.json.error).toBe("no_device_proof");
+    expect(r.json.entry).toBeGreaterThan(0);
+  });
+
+  it("refuses no session at all", async () => {
+    const r = await call(null, "/api/office/queue");
+    expect(r.status).toBe(401);
+    expect(r.json.error).toBe("not_signed_in");
+  });
+
+  it("refuses a replayed request: 401 replayed", async () => {
+    const path = `/api/office/students/${aaravId}`;
+    const h = await sigHeaders(priya.key, priya.deviceId, "GET", path);
+    const first = await call(priya, path, { sign: false, headers: h });
+    expect(first.status).toBe(200);
+    const again = await call(priya, path, { sign: false, headers: h });
+    expect(again.status).toBe(401);
+    expect(again.json.error).toBe("replayed");
+  });
+
+  it("refuses another device's key: 401 bad_signature", async () => {
+    const other = await crypto.subtle.generateKey(ECDSA, false, ["sign", "verify"]);
+    const h = await sigHeaders(other.privateKey, priya.deviceId, "GET", "/api/office/queue");
+    const r = await call(priya, "/api/office/queue", { sign: false, headers: h });
+    expect(r.status).toBe(401);
+    expect(r.json.error).toBe("bad_signature");
+  });
+
+  it("refuses a signed request changed to another student: 401 bad_signature", async () => {
+    const h = await sigHeaders(priya.key, priya.deviceId, "GET", `/api/office/students/${aaravId}`);
+    const r = await call(priya, `/api/office/students/${otherStudent}`, { sign: false, headers: h });
+    expect(r.status).toBe(401);
+    expect(r.json.error).toBe("bad_signature");
+  });
+
+  it("refuses an old timestamp", async () => {
+    const h = await sigHeaders(priya.key, priya.deviceId, "GET", "/api/office/queue", "", Date.now() - 5 * 60000);
+    const r = await call(priya, "/api/office/queue", { sign: false, headers: h });
+    expect(r.json.error).toBe("stale_request");
+  });
+
+  it("refuses another counsellor's student with 404, not 403", async () => {
+    const r = await call(priya, `/api/office/students/${otherStudent}`);
+    expect(r.status).toBe(404);
+    expect(r.json.entry).toBeGreaterThan(0);
+  });
+
+  it("refuses a 5,000 row list with 400", async () => {
+    const r = await call(priya, "/api/office/students?limit=5000");
+    expect(r.status).toBe(400);
+  });
+
+  it("refuses an IPv4 address outside the office: 403 outside_office", async () => {
+    const r = await call(priya, "/api/office/queue", { ip: "203.0.113.7" });
+    expect(r.status).toBe(403);
+    expect(r.json.error).toBe("outside_office");
+  });
+
+  it("checks IPv6 callers against office networks by /64", async () => {
+    const outside = await call(priya, "/api/office/queue", { ip: "2001:db8:1:2::99" });
+    expect(outside.json.error).toBe("outside_office");
+    await sql`insert into office_networks (label, cidr, expires_at) values ('Test v6', '2001:db8:1:2::/64', now() + interval '2 minutes')`;
+    try {
+      const inside = await call(priya, "/api/office/queue", { ip: "2001:db8:1:2:aaaa:bbbb:cccc:dddd" });
+      expect(inside.status).toBe(200);
+      const nextNet = await call(priya, "/api/office/queue", { ip: "2001:db8:1:3::1" });
+      expect(nextNet.json.error).toBe("outside_office");
+    } finally {
+      await sql`update office_networks set active = false where label = 'Test v6'`;
+    }
+  });
+
+  it("Leave office locks student data and Return to office opens it again", async () => {
+    const leave = await call(priya, "/api/office/presence", { method: "POST", body: { outside: true } });
+    expect(leave.status).toBe(200);
+    const blocked = await call(priya, "/api/office/queue");
+    expect(blocked.status).toBe(403);
+    expect(blocked.json.error).toBe("outside_office");
+    expect(blocked.json.simulated).toBe(true);
+    const back = await call(priya, "/api/office/presence", { method: "POST", body: { outside: false } });
+    expect(back.status).toBe(200);
+    expect((await call(priya, "/api/office/queue")).status).toBe(200);
+  });
+
+  it("logs a record open and returns a viewId", async () => {
+    const r = await call(priya, `/api/office/students/${aaravId}`);
+    expect(r.status).toBe(200);
+    expect(r.json.viewId).toMatch(/^[0-9a-f-]{36}$/);
+    const [row] = await sql`select action, outcome, student_id from access_log where id = ${r.json.entry}`;
+    expect(row).toMatchObject({ action: "open_record", outcome: "allowed", student_id: aaravId });
+    expect(r.text).toContain("[[sealed:phone]]");
+  });
+
+  it("the register chain verifies and refuses an UPDATE", async () => {
+    const [v] = await sql`select * from verify_access_log()`;
+    expect(v.ok).toBe(true);
+    await expect(sql`update access_log set ip = 'x' where id = (select max(id) from access_log)`).rejects.toThrow(/append-only/);
+    await expect(sql`delete from access_log where id = (select max(id) from access_log)`).rejects.toThrow(/append-only/);
+  });
+
+  it("no full phone number or email appears in any office response", async () => {
+    const bodies: string[] = [];
+    for (const [a, path] of [
+      [priya, "/api/office/queue"], [priya, "/api/office/presence"], [priya, "/api/office/meta"],
+      [priya, "/api/office/students"], [priya, "/api/office/students?q=210"], [priya, "/api/office/students?view=needs_reply&sort=name"],
+      [sunil, "/api/office/students?sort=last_contact&dir=desc"], [sunil, "/api/office/students?page=3"], [sunil, "/api/office/meta"],
+    ] as const) {
+      const r = await call(a, path);
+      expect(r.status, path).toBe(200);
+      bodies.push(r.text);
+    }
+    const list = await call(sunil, "/api/office/students?sort=reply_due");
+    bodies.push(list.text);
+    const ids: string[] = [aaravId, ...list.json.rows.slice(0, 8).map((r: { id: string }) => r.id)];
+    for (const id of ids) {
+      const r = await call(sunil, `/api/office/students/${id}`);
+      expect(r.status).toBe(200);
+      bodies.push(r.text);
+    }
+    const all = bodies.join("\n");
+    // No run of 10 or more digits, with or without separators.
+    expect(all.replace(/"[0-9a-f-]{36}"/g, "").replace(/"serverTime":\d+/g, "").match(/\+?\d[\d\s().-]{8,}\d/g)?.filter((m) => m.replace(/\D/g, "").length >= 10) ?? []).toEqual([]);
+    // No plain email address (masked ones look like a•••@example.com).
+    expect(all.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? []).toEqual([]);
+    // And none of the real stored values for the opened students.
+    const enc = await sql<{ enc_value: string }[]>`select enc_value from contact_points where student_id = any(${ids})`;
+    expect(enc.length).toBeGreaterThan(0);
+    for (const e of enc) {
+      const v = decryptContactForGateway(e.enc_value);
+      expect(all).not.toContain(v);
+      expect(all).not.toContain(v.replace(/^\+91/, ""));
+    }
+  });
+});
